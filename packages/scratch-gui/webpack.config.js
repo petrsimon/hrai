@@ -218,7 +218,7 @@ const buildConfig = baseConfig.clone()
         chunks: ['sitemaintenance'],
         filename: 'site-maintenance.html',
         template: 'src/playground/index.ejs',
-        title: 'Scratch'
+        title: 'HRAI Studio: Maintenance'
     }))
     .addPlugin(new HtmlWebpackPlugin({
         ...commonHtmlWebpackPluginOptions,
