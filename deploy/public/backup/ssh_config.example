@@ -1,0 +1,9 @@
+# Append to /root/.ssh/config. Use the Storage Box sub-account created for these backups.
+Host hrai-backup
+	HostName uXXXXXX-sub1.your-storagebox.de
+	User uXXXXXX-sub1
+	Port 23
+	IdentityFile /root/.ssh/hrai-backup
+	IdentitiesOnly yes
+	ServerAliveInterval 60
+	ServerAliveCountMax 240
