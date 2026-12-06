@@ -122,7 +122,7 @@ connection does not kill them.
 ### 2. fail2ban for SSH
 
 ```sh
-sudo apt install -y fail2ban
+sudo apt install -y fail2ban python3-systemd
 sudo tee /etc/fail2ban/jail.d/sshd.local >/dev/null <<'EOF'
 [sshd]
 enabled = true
