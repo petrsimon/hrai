@@ -11,9 +11,19 @@ set +a
 stateful=(hrai pocket-id tinyauth)
 compose=(docker compose --project-directory /srv/hrai/deploy)
 
+# zavlaha shares the host and keeps running: SQLite's online backup copies its database
+# consistently while it writes.
+extra=()
+if [ -f /opt/zavlaha/data/zavlaha.db ]; then
+	install -d -m 0700 /var/backups/zavlaha
+	sqlite3 /opt/zavlaha/data/zavlaha.db ".backup /var/backups/zavlaha/zavlaha.db"
+	extra=(/var/backups/zavlaha /opt/zavlaha/config.yaml /opt/zavlaha/docker-compose.yml)
+fi
+
 "${compose[@]}" stop "${stateful[@]}"
 trap '"${compose[@]}" start "${stateful[@]}"' EXIT
-restic backup --tag hrai /srv/hrai/data /srv/hrai/games /srv/hrai/secrets /srv/hrai/deploy/.env
+restic backup --tag hrai /srv/hrai/data /srv/hrai/games /srv/hrai/secrets /srv/hrai/deploy/.env \
+	"${extra[@]}"
 "${compose[@]}" start "${stateful[@]}"
 trap - EXIT
 

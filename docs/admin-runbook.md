@@ -7,7 +7,7 @@ Everything for it lives in [`deploy/public/`](../deploy/public). The local GPU s
 ## What runs where
 
 The public stack shares the Hetzner Cloud VPS `assistant` (Ubuntu, 4 vCPU, 8 GB) with zavlaha,
-murmur, openclaw and the delegate server. Those other services are private: tailnet only.
+which is private: tailnet only.
 
 | Name | Serves | Container |
 |------|--------|-----------|
@@ -48,7 +48,7 @@ attacker who breaks into it can reach:
   - The Hetzner Cloud Firewall `assistant-public` allows only 22/tcp, 80/tcp, 443/tcp, 443/udp
     and ICMP.
   - `ufw` on the host (default deny in and forward, SSH allowed) covers the host's own services,
-    such as zavlaha on 8090 and murmur on 8978, should the cloud firewall ever be detached.
+    such as zavlaha on 8090, should the cloud firewall ever be detached.
   - Docker's published ports bypass ufw's own rules, so `/etc/ufw/after.rules` drops all
     forwarded traffic to containers in the `DOCKER-USER` chain, except from the tailnet.
     `host/ufw-docker-user.sh` adds the one exception the stack needs, before that drop:
@@ -79,7 +79,7 @@ connection does not kill them.
 3. Check the private services came back:
 
    ```sh
-   docker ps; systemctl status murmur murmur-bridge-telegram; systemctl --user status claude-delegate-server
+   docker ps; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8090/   # zavlaha: 200
    ```
 
 4. Upgrade to Ubuntu 26.04 LTS. This brings OpenSSH 10 with ML-KEM key exchange by default and
@@ -248,7 +248,7 @@ record is still published breaks resolution for validating resolvers.
    | TCP | 443 | any | HTTPS |
    | UDP | 443 | any | HTTP/3 |
 
-   There are no outbound rules, so outgoing traffic is allowed. 8090 and 8978 stay closed.
+   There are no outbound rules, so outgoing traffic is allowed. 8090 stays closed.
    Behind it, ufw's `DOCKER-USER` rules from `setup.sh` let the same traffic through to Caddy;
    without them the ports time out from outside even though Caddy answers on the VPS itself.
 
@@ -287,7 +287,7 @@ support, and `openssl` needs version 3.5 or later for ML-KEM.
 
 ```sh
 # Ports: only these four are reachable.
-for p in 22 80 443 8080 8090 8978; do nc -zw3 hrai.cloud $p && echo "$p open" || echo "$p closed"; done
+for p in 22 80 443 8080 8090; do nc -zw3 hrai.cloud $p && echo "$p open" || echo "$p closed"; done
 nc -zuw3 hrai.cloud 443
 
 # HTTPS, HSTS, redirect from HTTP.
