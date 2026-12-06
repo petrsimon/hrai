@@ -44,8 +44,12 @@ attacker who breaks into it can reach:
   - The stack uses no Docker socket and no host networking.
 - **Files:** data, secrets and games live under `/srv/hrai`, owned by `hrai`. The admin (`petr`)
   is in group `hrai` and can update `deploy/` and `games/`, but cannot read `data/`.
-- **Public firewall:** the Hetzner Cloud Firewall allows only 22/tcp, 80/tcp, 443/tcp and
-  443/udp. `ufw` is not used; Docker's published ports would bypass it anyway.
+- **Public firewall, two layers:**
+  - The Hetzner Cloud Firewall `assistant-public` allows only 22/tcp, 80/tcp, 443/tcp, 443/udp
+    and ICMP. It is the layer that covers Caddy: Docker's published ports bypass the host's own
+    firewall.
+  - `ufw` on the host (default deny in and forward, SSH allowed) covers the host's own services,
+    such as zavlaha on 8090 and murmur on 8978, should the cloud firewall ever be detached.
 
 Isolation is not complete. Docker group membership is root-equivalent, and a kernel or Docker
 escape is a host compromise. If the public stack grows beyond an experiment, move it to its own
