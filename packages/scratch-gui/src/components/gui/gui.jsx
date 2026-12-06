@@ -198,6 +198,7 @@ const GUIComponent = props => {
         showComingSoon,
         showHraiPanel,
         showNewFeatureCallouts,
+        showSaveToComputer,
         soundsTabVisible,
         stageSizeMode,
         targetIsStage,
@@ -377,6 +378,7 @@ const GUIComponent = props => {
                             logoAlt={showHraiPanel ? 'HRAI' : 'Scratch'}
                             renderLogin={renderLogin}
                             showComingSoon={showComingSoon}
+                            showSaveToComputer={showSaveToComputer}
                             onClickAbout={onClickAbout}
                             onClickLogo={showHraiPanel ? null : onClickLogo}
                             onLogOut={onLogOut}
@@ -688,6 +690,7 @@ GUIComponent.propTypes = {
     showComingSoon: PropTypes.bool,
     showHraiPanel: PropTypes.bool,
     showNewFeatureCallouts: PropTypes.bool,
+    showSaveToComputer: PropTypes.bool,
     soundsTabVisible: PropTypes.bool,
     stageSizeMode: PropTypes.oneOf(Object.keys(STAGE_SIZE_MODES)),
     setPlatform: PropTypes.func,
@@ -730,6 +733,7 @@ GUIComponent.defaultProps = {
     menuBarHidden: false,
     showComingSoon: false,
     showHraiPanel: false,
+    showSaveToComputer: false,
     showNewFeatureCallouts: false,
     stageSizeMode: STAGE_SIZE_MODES.large,
     useExternalPeripheralList: false

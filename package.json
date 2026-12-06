@@ -1,6 +1,6 @@
 {
   "name": "scratch-editor",
-  "version": "15.1.0",
+  "version": "15.4.0",
   "private": "true",
   "description": "Scratch editor mono-repository",
   "keywords": [],
@@ -15,6 +15,7 @@
   "license": "AGPL-3.0-only",
   "author": "Scratch Foundation",
   "workspaces": [
+    "packages/scratch-blocks",
     "packages/task-herder",
     "packages/hrai-server",
     "packages/scratch-storage",
@@ -49,7 +50,6 @@
     "cross-env": "7.0.3",
     "globals": "16.5.0",
     "husky": "8.0.3",
-    "npm": "10.9.9",
     "semantic-release": "25.0.9",
     "ts-node": "10.9.2"
   }

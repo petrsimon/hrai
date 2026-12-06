@@ -5,7 +5,7 @@ import {fileURLToPath} from "node:url";
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const packageDirectory = resolve(scriptDirectory, "..");
 const repositoryDirectory = resolve(packageDirectory, "../..");
-const blocksDirectory = resolve(repositoryDirectory, "node_modules/scratch-blocks");
+const blocksDirectory = resolve(repositoryDirectory, "node_modules/@scratch/scratch-blocks");
 const legacyDirectory = resolve(blocksDirectory, "blocks_vertical");
 const bundledFile = resolve(blocksDirectory, "dist/main.mjs");
 const paletteFile = resolve(packageDirectory, "src/data/palette.json");

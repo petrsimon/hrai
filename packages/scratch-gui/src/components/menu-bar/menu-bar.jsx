@@ -17,6 +17,7 @@ import ShareButton from './share-button.jsx';
 import {ComingSoonTooltip} from '../coming-soon/coming-soon.jsx';
 import Divider from '../divider/divider.jsx';
 import SaveStatus from './save-status.jsx';
+import SB3Downloader from '../../containers/sb3-downloader.jsx';
 import ProjectWatcher from '../../containers/project-watcher.jsx';
 import ProjectTitleInput from './project-title-input.jsx';
 import AuthorInfo from './author-info.jsx';
@@ -61,6 +62,7 @@ import styles from './menu-bar.css';
 
 import helpIcon from '../../lib/assets/icon--tutorials.svg';
 import mystuffIcon from './icon--mystuff.png';
+import dashboardIcon from './icon--dashboard.svg';
 import profileIcon from './icon--profile.png';
 import remixIcon from './icon--remix.svg';
 import dropdownCaret from './dropdown-caret.svg';
@@ -104,6 +106,11 @@ const ariaMessages = defineMessages({
         id: 'gui.menuBar.myStuff',
         defaultMessage: 'My Stuff',
         description: 'accessibility text for the my stuff button'
+    },
+    myDashboard: {
+        id: 'gui.menuBar.myDashboard',
+        defaultMessage: 'My Dashboard',
+        description: 'accessibility text for the my dashboard button'
     }
 });
 
@@ -165,15 +172,15 @@ MenuItemTooltip.propTypes = {
 /**
  * The saved-project list entry point. A host that can show the list in place passes onClick and
  * gets a button, so opening it does not reload the editor and drop the open project.
- * @param {object} props Label, fallback url, and optional in-place click handler.
+ * @param {object} props Icon, label, fallback url, and optional in-place click handler.
  * @returns {React.ReactElement} Link or button wrapping the my-stuff icon.
  */
-const MyStuffControl = ({handleClick, label, url}) => {
+const MyStuffControl = ({handleClick, iconSrc, label, url}) => {
     const icon = (
         <div className={classNames(styles.menuBarItem, styles.hoverable, styles.mystuffButton)}>
             <img
                 className={styles.mystuffIcon}
-                src={mystuffIcon}
+                src={iconSrc}
             />
         </div>
     );
@@ -198,6 +205,7 @@ const MyStuffControl = ({handleClick, label, url}) => {
 
 MyStuffControl.propTypes = {
     handleClick: PropTypes.func,
+    iconSrc: PropTypes.string,
     label: PropTypes.string,
     url: PropTypes.string
 };
@@ -376,6 +384,23 @@ class MenuBar extends React.Component {
         );
 
         const menuOpts = this.props.accountMenuOptions;
+
+        // The dashboard button takes the place of the My Stuff button
+        let myStuffButton = null;
+        if (menuOpts.dashboardUrl) {
+            myStuffButton = {
+                href: menuOpts.dashboardUrl,
+                ariaLabel: ariaMessages.myDashboard,
+                icon: dashboardIcon
+            };
+        } else if (menuOpts.myStuffUrl) {
+            myStuffButton = {
+                href: menuOpts.myStuffUrl,
+                ariaLabel: ariaMessages.myStuff,
+                icon: mystuffIcon,
+                onClick: menuOpts.onClickMyStuff
+            };
+        }
 
         return (
             <Box
@@ -573,8 +598,21 @@ class MenuBar extends React.Component {
                 logged in, and whether a session is available to log in with */}
                 <div className={styles.accountInfoGroup}>
                     <div className={styles.menuBarItem}>
-                        {this.props.canSave && (
+                        {this.props.canSave ? (
                             <SaveStatus className={classNames(styles.hoverable, styles.menuBarItem)} />
+                        ) : this.props.showSaveToComputer && (
+                            <SB3Downloader>{(className, downloadProjectCallback) => (
+                                <button
+                                    className={classNames(className, styles.hoverable, styles.menuBarItem)}
+                                    onClick={this.getSaveToComputerHandler(downloadProjectCallback)}
+                                >
+                                    <FormattedMessage
+                                        defaultMessage="Save to your computer"
+                                        description="Menu bar item for downloading a project to your computer" // eslint-disable-line @stylistic/max-len
+                                        id="gui.menuBar.downloadToComputer"
+                                    />
+                                </button>
+                            )}</SB3Downloader>
                         )}
                     </div>
 
@@ -582,11 +620,12 @@ class MenuBar extends React.Component {
                         this.props.username ? (
                             // ************ user is logged in ************
                             <React.Fragment>
-                                {menuOpts.myStuffUrl ? (
+                                {myStuffButton ? (
                                     <MyStuffControl
-                                        handleClick={menuOpts.onClickMyStuff}
-                                        label={this.props.intl.formatMessage(ariaMessages.myStuff)}
-                                        url={menuOpts.myStuffUrl}
+                                        handleClick={myStuffButton.onClick}
+                                        iconSrc={myStuffButton.icon}
+                                        label={this.props.intl.formatMessage(myStuffButton.ariaLabel)}
+                                        url={myStuffButton.href}
                                     />
                                 ) : null}
 
@@ -783,6 +822,7 @@ MenuBar.propTypes = {
     renderLogin: PropTypes.func,
     shouldSaveBeforeTransition: PropTypes.func,
     showComingSoon: PropTypes.bool,
+    showSaveToComputer: PropTypes.bool,
     username: PropTypes.string,
     avatarBadge: PropTypes.number,
     userOwnsProject: PropTypes.bool,

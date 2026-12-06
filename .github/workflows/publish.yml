@@ -15,11 +15,11 @@ jobs:
       is_prerelease: ${{ steps.semrel.outputs.is_prerelease }}
       do_release: ${{ steps.semrel.outputs.do_release }}
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0 # full history for semantic-release
 
-      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           cache: 'npm'
           node-version-file: '.nvmrc'
@@ -118,9 +118,9 @@ jobs:
     outputs:
       packages: ${{ steps.list-packages.outputs.packages }}
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           cache: 'npm'
           node-version-file: '.nvmrc'
@@ -186,9 +186,9 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           cache: 'npm'
           node-version-file: '.nvmrc'
@@ -208,8 +208,23 @@ jobs:
           name: build
           path: packages
 
+      # Publish in the order of the root package.json `workspaces` list, which puts every package after the ones it
+      # depends on. Packages pin each other's exact versions, so if a step fails, everything already published can
+      # still be installed.
+      - name: Publish scratch-blocks
+        run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-blocks
+
+      - name: Publish task-herder
+        run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/task-herder
+
+      - name: Publish scratch-storage
+        run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-storage
+
       - name: Publish scratch-svg-renderer
         run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-svg-renderer
+
+      - name: Publish scratch-paint
+        run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-paint
 
       - name: Publish scratch-render
         run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-render
@@ -232,21 +247,12 @@ jobs:
           bash ./scripts/prepare-standalone-gui.sh
           npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-gui-standalone
 
-      - name: Publish task-herder
-        run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/task-herder
-
       - name: Publish scratch-media-lib-scripts
         run: |
           npm run build --workspace @scratch/scratch-media-lib-scripts
           npm publish --access=public --tag="$NPM_TAG" --workspace=@scratch/scratch-media-lib-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish scratch-storage
-        run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-storage
-
-      - name: Publish scratch-paint
-        run: npm publish --access=public --tag="$NPM_TAG" --ignore-scripts --workspace=@scratch/scratch-paint
 
     # update-gha-workflows.ts: insert new "Publish <package>" steps before this line.
 
@@ -265,7 +271,7 @@ jobs:
       NPM_TAG: ${{ needs.release-prep.outputs.npm_tag }}
       IS_PRERELEASE: ${{ needs.release-prep.outputs.is_prerelease }}
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           token: ${{ secrets.PAT_RELEASE_PUSH }}
 
