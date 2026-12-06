@@ -53,7 +53,8 @@ attacker who breaks into it can reach:
     forwarded traffic to containers in the `DOCKER-USER` chain, except from the tailnet.
     `host/ufw-docker-user.sh` adds the one exception the stack needs, before that drop:
     - The internet may reach Caddy on the `hrai-edge` bridge on 80/tcp, 443/tcp and 443/udp.
-    - Caddy may reach out on 443/tcp, for Let's Encrypt.
+    - Caddy may reach out on 443/tcp, for Let's Encrypt, and on 53, for DNS: Docker's embedded
+      DNS sends outside lookups from the container's own network.
     - Nothing else on the stack's networks gets out.
 
 Isolation is not complete. Docker group membership is root-equivalent, and a kernel or Docker
