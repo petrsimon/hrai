@@ -141,12 +141,12 @@ sudo fail2ban-client status sshd
 
 1. In the admin console's Access controls, merge
    [`tailscale-policy.hujson`](../deploy/public/tailscale-policy.hujson) into the policy. The
-   `tests` block must pass before the console saves it.
-2. Tag the node. Tagging replaces its user owner with the tag and turns off key expiry:
-
-   ```sh
-   sudo tailscale up --advertise-tags=tag:public-host
-   ```
+   `tests` block must pass before the console saves it. Use `autogroup:member` throughout: the
+   console refuses a policy that mixes it with the older `autogroup:members`.
+2. Tag the node in the admin console: Machines → `assistant` → ⋯ → Edit ACL tags →
+   `tag:public-host`. Tagging replaces its user owner with the tag and turns off key expiry.
+   (`tailscale up --advertise-tags` does the same from the host, but resets any `up` flag not
+   repeated on the command line.)
 
 3. Verify:
    - From a laptop, `ssh assistant` still works and the Tailscale Serve URL still opens.
