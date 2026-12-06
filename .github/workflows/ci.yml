@@ -113,6 +113,13 @@ jobs:
     name: Test
     needs: build
     if: ${{ needs.build.outputs.any-workspace == 'true' && needs.build.outputs.packages != '[]' }}
+    # A reusable workflow gets at most the caller's token permissions. The repository default is
+    # read-only, so grant what its Test Results job asks for, or GitHub refuses to start the run.
+    permissions:
+      checks: write
+      contents: read
+      issues: read
+      pull-requests: write
     uses: ./.github/workflows/test-packages.yml
     with:
       packages: ${{ needs.build.outputs.packages }}
@@ -127,8 +134,10 @@ jobs:
     #   - or it's a PR from our fork (not some other fork)
     # - and
     #   - it's not a Renovate branch (just to reduce noise)
+    # - and this is the Scratch repository: hrai has no GitHub Pages site to preview on
     if: ${{ (needs.build.outputs.any-workspace == 'true') && ( (!github.event.pull_request) || (github.event.pull_request.head.repo.full_name
-      == github.repository) ) && (!startsWith((github.head_ref || github.ref_name), 'renovate/')) }}
+      == github.repository) ) && (!startsWith((github.head_ref || github.ref_name), 'renovate/'))
+      && github.repository == 'scratchfoundation/scratch-editor' }}
     uses: ./.github/workflows/deploy-playground-preview.yml
     with:
       # even `develop` should be published to a subdirectory
