@@ -37,5 +37,9 @@ install -m 0644 "$here/hrai-docker-guard.service" /etc/systemd/system/hrai-docke
 systemctl daemon-reload
 systemctl enable --now hrai-docker-guard.service
 
+if ufw status | grep -q '^Status: active'; then
+	"$here/ufw-docker-user.sh"
+fi
+
 echo "hrai uid=$(id -u hrai) gid=$(id -g hrai); put them in $root/deploy/.env."
 echo "$admin was added to group hrai; log in again for it to apply."

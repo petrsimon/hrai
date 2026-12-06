@@ -163,6 +163,9 @@ networks:
   # own services and the tailnet.
   edge:
     enable_ipv6: true
+    driver_opts:
+      # host/ufw-docker-user.sh opens ufw's DOCKER-USER chain by this interface name.
+      com.docker.network.bridge.name: hrai-edge
     ipam:
       config:
         - subnet: 172.31.249.0/24

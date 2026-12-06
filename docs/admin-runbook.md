@@ -46,10 +46,15 @@ attacker who breaks into it can reach:
   is in group `hrai` and can update `deploy/` and `games/`, but cannot read `data/`.
 - **Public firewall, two layers:**
   - The Hetzner Cloud Firewall `assistant-public` allows only 22/tcp, 80/tcp, 443/tcp, 443/udp
-    and ICMP. It is the layer that covers Caddy: Docker's published ports bypass the host's own
-    firewall.
+    and ICMP.
   - `ufw` on the host (default deny in and forward, SSH allowed) covers the host's own services,
     such as zavlaha on 8090 and murmur on 8978, should the cloud firewall ever be detached.
+  - Docker's published ports bypass ufw's own rules, so `/etc/ufw/after.rules` drops all
+    forwarded traffic to containers in the `DOCKER-USER` chain, except from the tailnet.
+    `host/ufw-docker-user.sh` adds the one exception the stack needs, before that drop:
+    - The internet may reach Caddy on the `hrai-edge` bridge on 80/tcp, 443/tcp and 443/udp.
+    - Caddy may reach out on 443/tcp, for Let's Encrypt.
+    - Nothing else on the stack's networks gets out.
 
 Isolation is not complete. Docker group membership is root-equivalent, and a kernel or Docker
 escape is a host compromise. If the public stack grows beyond an experiment, move it to its own
@@ -150,6 +155,8 @@ ssh -t assistant 'cd hrai-host && sudo ./setup.sh'
 - Creates `/srv/hrai/{deploy,games,data,secrets}`.
 - Generates the Pocket ID encryption key.
 - Installs and starts `hrai-docker-guard.service`.
+- If ufw is active, runs `ufw-docker-user.sh`. It backs up `/etc/ufw/after.rules` and
+  `after6.rules`, adds the `DOCKER-USER` rules for Caddy and reloads ufw.
 - Prints the uid and gid that go into `.env`.
 
 Log out and in again so the new `hrai` group membership applies.
@@ -228,6 +235,8 @@ record is still published breaks resolution for validating resolvers.
    | UDP | 443 | any | HTTP/3 |
 
    There are no outbound rules, so outgoing traffic is allowed. 8090 and 8978 stay closed.
+   Behind it, ufw's `DOCKER-USER` rules from `setup.sh` let the same traffic through to Caddy;
+   without them the ports time out from outside even though Caddy answers on the VPS itself.
 
 4. **Start the stack:**
 
@@ -418,7 +427,8 @@ A full restore follows the same steps:
 
 1. Prepare the new host:
    - Install Docker.
-   - Run `host/setup.sh`. Skip `hrai-docker-guard` if the host runs nothing else.
+   - Run `host/setup.sh`. Skip `hrai-docker-guard` if the host runs nothing else. If the new
+     host's ufw filters `DOCKER-USER` differently, check `ufw-docker-user.sh` against it.
    - Restore the latest backup into `/srv/hrai` (allow the new host to reach the Synology in the
      Tailscale policy first).
 2. Run `ship.sh newhost`.
