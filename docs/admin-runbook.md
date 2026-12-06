@@ -166,6 +166,9 @@ DNS for `hrai.cloud` is on Cloudflare, with the registrar at Forpsi. Every recor
 
 There is no wildcard record. Add a name only when a service needs it.
 
+The same records, ready for Cloudflare's *Import DNS records*:
+[`dns/hrai.cloud.zone`](../deploy/public/dns/hrai.cloud.zone).
+
 To move nameservers when DNSSEC is on, follow this order. Changing nameservers while the old DS
 record is still published breaks resolution for validating resolvers.
 
