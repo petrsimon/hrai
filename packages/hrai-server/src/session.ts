@@ -236,14 +236,16 @@ export class Session {
 
     /**
      * Activates the proposed plan after explicit child approval.
+     * @param starter Prototype to install instead of the one stored with the proposal.
      * @returns Accepted plan, or null when no proposal exists.
      */
-    acceptGamePlan(): GamePlan | null {
-        if (!this.pendingGamePlan || !this.pendingGameStarter) return null;
+    acceptGamePlan(starter?: GameStarter): GamePlan | null {
+        const prototype = starter ?? this.pendingGameStarter;
+        if (!this.pendingGamePlan || !prototype) return null;
         // Earlier brainstorming must not compete with the child-approved north star.
         // The first phase deliberately has no tutor context: the child gets to play
         // the generated prototype before deciding what to change.
-        return this.activateGamePlan(this.pendingGamePlan, 0, "playtest", this.pendingGameStarter);
+        return this.activateGamePlan(this.pendingGamePlan, 0, "playtest", prototype);
     }
 
     /**
