@@ -19,6 +19,8 @@ COPY --from=dependencies /app/node_modules ./node_modules
 COPY --from=dependencies /app/packages/hrai-server/package.json ./packages/hrai-server/package.json
 COPY --from=dependencies /app/packages/hrai-server/src ./packages/hrai-server/src
 COPY --from=dependencies /app/packages/hrai-server/content ./packages/hrai-server/content
+# Admin scripts (invite, reset-password) run inside the container against its data.
+COPY --from=dependencies /app/packages/hrai-server/scripts ./packages/hrai-server/scripts
 
 EXPOSE 8791
 
