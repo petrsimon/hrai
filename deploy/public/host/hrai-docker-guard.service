@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the public hrai containers away from the host and the tailnet
+After=docker.service tailscaled.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/hrai-docker-guard
+
+[Install]
+WantedBy=multi-user.target docker.service
