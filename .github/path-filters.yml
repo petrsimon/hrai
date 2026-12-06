@@ -21,6 +21,9 @@ scratch-blocks:
 task-herder:
   - *global
   - "packages/task-herder/**"
+hrai-server:
+  - *global
+  - "packages/hrai-server/**"
 scratch-storage:
   - *global
   - "packages/scratch-storage/**"
