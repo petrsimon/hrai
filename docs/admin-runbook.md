@@ -152,7 +152,8 @@ Log out and in again so the new `hrai` group membership applies.
 
 ### 5. DNS
 
-DNS for `hrai.cloud` is on Cloudflare, with the registrar at Forpsi. Every record is **DNS only**
+DNS for `hrai.cloud` is on Cloudflare (`courtney.ns.cloudflare.com`, `kyrie.ns.cloudflare.com`), with
+the registrar at Forpsi. Every record is **DNS only**
 (not proxied), so Caddy terminates TLS itself and the key exchange stays end to end.
 
 | Type | Name | Value |
@@ -165,6 +166,10 @@ DNS for `hrai.cloud` is on Cloudflare, with the registrar at Forpsi. Every recor
 | TXT | `_dmarc` | `v=DMARC1; p=reject; adkim=s; aspf=s` |
 
 There is no wildcard record. Add a name only when a service needs it.
+
+Universal SSL is disabled in Cloudflare (SSL/TLS → Edge Certificates). Nothing is proxied, so it
+serves no purpose, and while it is on Cloudflare adds CAA records for its own certificate
+authorities, wildcards included, which overrides the CAA records above.
 
 The same records, ready for Cloudflare's *Import DNS records*:
 [`dns/hrai.cloud.zone`](../deploy/public/dns/hrai.cloud.zone).
