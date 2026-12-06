@@ -1,0 +1,16 @@
+# Container Manager project on the Synology: restic's REST server for the VPS backups.
+#
+# Append-only: a client can add snapshots but cannot delete or rewrite them, so whoever takes
+# over the VPS cannot destroy its backups. Old snapshots are pruned on the Synology itself
+# (prune.sh), which reads the repository directly and does not go through this server.
+# --private-repos limits each user to the repository named after it.
+services:
+  rest-server:
+    image: restic/rest-server:0.15.0
+    environment:
+      OPTIONS: --append-only --private-repos
+    volumes:
+      - /volume1/backup/restic:/data
+    ports:
+      - "8000:8000"
+    restart: unless-stopped

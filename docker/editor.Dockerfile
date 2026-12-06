@@ -15,7 +15,8 @@ RUN npm ci --include=dev
 # Build workspace packages that scratch-gui consumes before compiling the playground.
 RUN npm run build --workspaces --if-present
 
-FROM nginx:1.29-alpine
+# Runs as an unprivileged user, so the public stack can start it with any UID and a read-only root.
+FROM nginxinc/nginx-unprivileged:1.29-alpine
 
 COPY docker/nginx.conf /etc/nginx/nginx.conf
 COPY --from=build /app/packages/scratch-gui/build/ /usr/share/nginx/html/

@@ -1,0 +1,2 @@
+# Host-installed dependencies would only bloat the build context; the image runs its own npm ci.
+**/node_modules
