@@ -99,3 +99,15 @@ describe("client address", () => {
         expect(clientAddress(request)).toBe("10.0.0.9");
     });
 });
+
+describe("server start", () => {
+    it("refuses to start with half an OpenID configuration instead of failing each sign-in", async () => {
+        const {startServer} = await import("../src/server.ts");
+        process.env.HRAI_OIDC_ISSUER = "https://id.hrai.cloud";
+        try {
+            expect(() => startServer(0)).toThrow(/HRAI_OIDC_CLIENT_ID/);
+        } finally {
+            delete process.env.HRAI_OIDC_ISSUER;
+        }
+    });
+});

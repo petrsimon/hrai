@@ -13,6 +13,7 @@ import {
 } from "./store.ts";
 import { credentialKey } from "./credential-store.ts";
 import { deploymentPolicy, isOriginAllowed } from "./public-mode.ts";
+import { oidcSettings } from "./oidc.ts";
 import { EVAL_MODEL, chat, chatJson, type ChatOptions } from "./model-client.ts";
 import { defaultModelRef, formatModelRef, parseModelRef, resolveModel, runtimeFor, type ResolvedModel } from "./pi-runtime.ts";
 import { publish, recentRuns, subscribe as subscribeTranscript } from "./transcript.ts";
@@ -203,6 +204,8 @@ function blocksNamedIn(text: string): Record<string, NamedBlock> {
  */
 export function startServer(port = PORT, options: ServerOptions = {}) {
     const policy = deploymentPolicy();
+    // Read once here so a half-configured provider stops the start, not every sign-in.
+    oidcSettings();
     if (policy.public && policy.aiEnabled && !credentialKey()) {
         throw new Error("HRAI_PUBLIC with HRAI_AI_PROVIDERS needs HRAI_CREDENTIAL_KEY, so parents' keys are encrypted at rest");
     }
