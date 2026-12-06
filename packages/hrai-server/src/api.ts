@@ -16,6 +16,7 @@ const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const authByAddress = new RateLimiter({ limit: 60, windowMs: AUTH_WINDOW_MS });
 /** Sign-in attempts at one profile, from anywhere: what stops a distributed password guess. */
 const loginByUsername = new RateLimiter({ limit: 10, windowMs: AUTH_WINDOW_MS });
+const PASSWORD_PATHS = new Set(["/api/auth/register", "/api/auth/login", "/api/auth/forgot", "/api/auth/reset"]);
 const AUTH_PATHS = new Set([
     "/api/auth/register", "/api/auth/login", "/api/auth/forgot", "/api/auth/reset",
     "/api/auth/oidc/start", "/api/auth/oidc/callback",
@@ -219,12 +220,21 @@ export async function handleApiRequest(
             }
         }
 
+        if (request.method === "POST" && PASSWORD_PATHS.has(url.pathname) && !policy.passwordLogin) {
+            sendError(response, 403, "password_login_disabled");
+            return;
+        }
+
         await store.load();
         const user = await authenticatedUser(request, store);
         const oidc = services.oidc === undefined ? configuredOidc() : services.oidc;
 
         if (request.method === "GET" && url.pathname === "/api/auth/options") {
-            sendJson(response, 200, { registration: policy.registration, oidc: oidc ? { label: oidc.settings.label } : null });
+            sendJson(response, 200, {
+                passwordLogin: policy.passwordLogin,
+                registration: policy.registration,
+                oidc: oidc ? { label: oidc.settings.label } : null,
+            });
             return;
         }
 

@@ -46,6 +46,7 @@ function sessionCookie(response: Response): string {
 
 beforeAll(async () => {
     process.env.HRAI_PUBLIC = "1";
+    process.env.HRAI_PASSWORD_LOGIN = "on";
     process.env.HRAI_ALLOWED_ORIGINS = ORIGIN;
     directory = await mkdtemp(join(tmpdir(), "hrai-public-api-"));
     store = new HraiStore(directory);
@@ -125,6 +126,22 @@ describe("registration on a public instance", () => {
             expect(await response.json()).toEqual({ error: "registration_closed" });
         } finally {
             delete process.env.HRAI_REGISTRATION;
+        }
+    });
+});
+
+describe("password sign-in turned off", () => {
+    it("refuses every password route and says so in the options", async () => {
+        process.env.HRAI_PASSWORD_LOGIN = "off";
+        try {
+            for (const path of ["/api/auth/register", "/api/auth/login", "/api/auth/forgot", "/api/auth/reset"]) {
+                const response = await api(path, { body: { username: "ema", password: "dlouhéheslo", identifier: "ema", token: "x" } });
+                expect(response.status).toBe(403);
+                expect(await response.json()).toEqual({ error: "password_login_disabled" });
+            }
+            expect(await (await api("/api/auth/options")).json()).toMatchObject({ passwordLogin: false });
+        } finally {
+            process.env.HRAI_PASSWORD_LOGIN = "on";
         }
     });
 });

@@ -247,6 +247,7 @@ A local deployment trusts whoever reaches it. `HRAI_PUBLIC=1` is for an instance
 | Variable | Effect in public mode |
 | - | - |
 | `HRAI_PUBLIC` | `1` turns public mode on. Unset, everything below keeps its local default. |
+| `HRAI_PASSWORD_LOGIN` | `off` (the public default) refuses username-and-password sign-in, registration and reset: everyone signs in through the OpenID provider. `on` allows them. Locally the default is `on`. |
 | `HRAI_REGISTRATION` | `invite` (the public default) or `closed`; `open` is refused. Locally the default is `open`. |
 | `HRAI_ALLOWED_ORIGINS` | The editor's exact origin, e.g. `https://hrai.cloud`. Publicly, mutating API requests and socket handshakes from any other origin are refused, loopback included; sibling subdomains are same-site and would otherwise carry the cookie. |
 | `HRAI_TRUST_PROXY` | `1` behind a reverse proxy: the client address for rate limiting is the last `X-Forwarded-For` entry. |
@@ -268,8 +269,8 @@ the authorization code flow with PKCE. Any OpenID provider works the same way.
 | `HRAI_OIDC_PARENT_GROUP` | Members of this group are parents; the role follows the group on every sign-in. |
 | `HRAI_OIDC_LABEL` | The sign-in button's label; default `Pocket ID`. |
 
-`GET /api/auth/options` tells the editor whether registration is open and whether a provider
-button exists; `GET /api/auth/oidc/start` sends the browser to the provider, and its return to
+`GET /api/auth/options` tells the editor whether password sign-in exists, whether registration
+needs an invite, and whether a provider button exists; `GET /api/auth/oidc/start` sends the browser to the provider, and its return to
 `/api/auth/oidc/callback` signs in, creating the profile the first time, and lands on the editor.
 A refused or failed sign-in lands on `?hrai-login-error=not_allowed` or `login_failed`. A profile
 made this way has no password, the reset mail never gives it one, and hrai keeps nothing from the

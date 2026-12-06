@@ -104,6 +104,7 @@ describe("OIDC settings", () => {
 describe("sign-in through an OpenID provider", () => {
     it("tells the editor which sign-in options exist", async () => {
         expect(await (await get("/api/auth/options")).json()).toEqual({
+            passwordLogin: false,
             registration: "invite",
             oidc: {label: "Pocket ID"},
         });

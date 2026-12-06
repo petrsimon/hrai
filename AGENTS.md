@@ -149,7 +149,8 @@ the core-browser mins of that query.
 - The tutor is a persistent pi agent session per profile and project with a `tell_child` tool
   that is the only path to the child; the pedagogical policy runs on its arguments.
 - `HRAI_PUBLIC=1` is public mode: invite-only registration (`npm run invite`), `__Host-` cookie,
-  origin checks against `HRAI_ALLOWED_ORIGINS`, rate-limited sign-in, AI off unless
+  origin checks against `HRAI_ALLOWED_ORIGINS`, rate-limited sign-in, password sign-in off unless
+  `HRAI_PASSWORD_LOGIN=on`, AI off unless
   `HRAI_AI_PROVIDERS` lists providers, API-key logins only and by a parent, credentials encrypted
   with `HRAI_CREDENTIAL_KEY`, and optional sign-in through an OpenID provider (`HRAI_OIDC_*`,
   Pocket ID). Without it a local deployment behaves as before. See the README.

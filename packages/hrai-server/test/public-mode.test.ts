@@ -2,7 +2,7 @@ import {afterEach, describe, expect, it} from "vitest";
 import {clientAddress, deploymentPolicy, isOriginAllowed} from "../src/public-mode.ts";
 
 const ENV_KEYS = [
-    "HRAI_PUBLIC", "HRAI_REGISTRATION", "HRAI_AI_PROVIDERS", "HRAI_CREDENTIAL_KEY", "HRAI_TRUST_PROXY",
+    "HRAI_PUBLIC", "HRAI_REGISTRATION", "HRAI_PASSWORD_LOGIN", "HRAI_AI_PROVIDERS", "HRAI_CREDENTIAL_KEY", "HRAI_TRUST_PROXY",
     "HRAI_ALLOWED_ORIGINS",
 ] as const;
 
@@ -51,6 +51,16 @@ describe("deployment policy", () => {
         expect(policy.allowsLogin("openai-codex", "oauth")).toBe(false);
         expect(policy.allowsSubscriptions).toBe(false);
         expect(policy.allowsLogin("openrouter", "api_key")).toBe(false);
+    });
+
+    it("signs in with passwords locally, and publicly only when asked to", () => {
+        expect(deploymentPolicy().passwordLogin).toBe(true);
+        process.env.HRAI_PUBLIC = "1";
+        expect(deploymentPolicy().passwordLogin).toBe(false);
+        process.env.HRAI_PASSWORD_LOGIN = "on";
+        expect(deploymentPolicy().passwordLogin).toBe(true);
+        process.env.HRAI_PASSWORD_LOGIN = "sometimes";
+        expect(() => deploymentPolicy()).toThrow(/HRAI_PASSWORD_LOGIN/);
     });
 
     it("accepts an explicit registration mode and rejects an unknown one", () => {

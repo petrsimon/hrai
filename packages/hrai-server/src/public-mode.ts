@@ -22,6 +22,11 @@ const PUBLIC_SESSION_COOKIE = "__Host-hrai_session";
 export interface DeploymentPolicy {
     public: boolean;
     registration: RegistrationMode;
+    /**
+     * Whether profiles sign in with a username and password at all. Off on a public instance
+     * unless asked for: there everyone signs in with a passkey through the OpenID provider.
+     */
+    passwordLogin: boolean;
     /** Name of the session cookie; `__Host-` on a public instance so no subdomain can set it. */
     sessionCookie: string;
     /** Whether the session cookie carries `Secure` regardless of how the request arrived. */
@@ -68,6 +73,12 @@ export function deploymentPolicy(): DeploymentPolicy {
         throw new Error("HRAI_REGISTRATION=open is not allowed with HRAI_PUBLIC: use invite or closed");
     }
 
+    const passwordSetting = process.env.HRAI_PASSWORD_LOGIN?.trim().toLowerCase();
+    if (passwordSetting !== undefined && passwordSetting !== "on" && passwordSetting !== "off") {
+        throw new Error(`HRAI_PASSWORD_LOGIN must be on or off, not "${passwordSetting}"`);
+    }
+    const passwordLogin = passwordSetting === undefined ? !isPublic : passwordSetting === "on";
+
     const providers = list("HRAI_AI_PROVIDERS");
     // Locally an unset list means every provider pi knows; publicly it means none.
     const allowed = providers === null ? (isPublic ? new Set<string>() : null) : new Set(providers);
@@ -76,6 +87,7 @@ export function deploymentPolicy(): DeploymentPolicy {
     return {
         public: isPublic,
         registration,
+        passwordLogin,
         sessionCookie: isPublic ? PUBLIC_SESSION_COOKIE : LOCAL_SESSION_COOKIE,
         alwaysSecureCookie: isPublic || process.env.HRAI_COOKIE_SECURE === "true",
         aiEnabled: allowed === null || allowed.size > 0,
