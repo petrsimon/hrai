@@ -9,6 +9,7 @@
     "build:slot-order": "node scripts/build-slot-order.mjs",
     "eval": "vitest run --reporter=verbose",
     "eval:game-design": "vitest run test/game-design.test.ts --reporter=verbose",
+    "invite": "node --experimental-strip-types scripts/invite.ts",
     "lint": "eslint",
     "reset-password": "node --experimental-strip-types scripts/reset-password.ts",
     "start": "node --experimental-strip-types src/main.ts",
@@ -27,6 +28,7 @@
     "@earendil-works/pi-ai": "0.85.1",
     "@earendil-works/pi-coding-agent": "0.85.1",
     "nodemailer": "^10.0.0",
+    "openid-client": "6.9.0",
     "scratch-l10n": "6.1.111",
     "socket.io": "4.8.1",
     "typebox": "1.3.7"

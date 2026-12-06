@@ -6,11 +6,14 @@
  */
 import { createServer } from "node:http";
 import { Server, type DefaultEventsMap } from "socket.io";
-import { handleApiRequest } from "./api.ts";
+import { handleApiRequest, sessionTokenFrom } from "./api.ts";
 import {
-    parseCookies, HraiStore, SESSION_COOKIE,
-    type AssistantPreferences, type AuthenticatedUser,
+    HraiStore,
+    type AssistantPreferences, type AuthenticatedUser, type Role,
 } from "./store.ts";
+import { credentialKey } from "./credential-store.ts";
+import { deploymentPolicy, isOriginAllowed } from "./public-mode.ts";
+import { oidcSettings } from "./oidc.ts";
 import { EVAL_MODEL, chat, chatJson, type ChatOptions } from "./model-client.ts";
 import { defaultModelRef, formatModelRef, parseModelRef, resolveModel, runtimeFor, type ResolvedModel } from "./pi-runtime.ts";
 import { publish, recentRuns, subscribe as subscribeTranscript } from "./transcript.ts";
@@ -145,6 +148,11 @@ export function isCompletionClaim(text: string): boolean {
 const COMPLETION_FOLLOW_UP = /^(?:co|a)\s+(?:dál|teď)/iu;
 /** What a socket without a profile hears from anything that would need a model. */
 const SIGN_IN_PROMPT = "Přihlas se, ať ti můžu pomáhat.";
+/** What a child hears when this server lets no model answer them. */
+const AI_OFF = "Pomocník s umělou inteligencí je na tomto serveru vypnutý. Návody a lekce fungují dál.";
+
+/** Why a profile's model may not be called; the message names the rule, not the profile. */
+class ModelNotAllowedError extends Error {}
 const COMPLETED_STEP_CONTEXT =
     "KROK JE HOTOVÝ (editor to ověřil). Odpověz na otázku dítěte, nezadávej nový úkol.";
 
@@ -195,13 +203,22 @@ function blocksNamedIn(text: string): Record<string, NamedBlock> {
  * @returns The listening http server, so callers can shut it down.
  */
 export function startServer(port = PORT, options: ServerOptions = {}) {
+    const policy = deploymentPolicy();
+    // Read once here so a half-configured provider stops the start, not every sign-in.
+    oidcSettings();
+    if (policy.public && policy.aiEnabled && !credentialKey()) {
+        throw new Error("HRAI_PUBLIC with HRAI_AI_PROVIDERS needs HRAI_CREDENTIAL_KEY, so parents' keys are encrypted at rest");
+    }
     const store = options.store ?? new HraiStore();
     const http = createServer((request, response) => {
         if (request.url?.startsWith("/api/")) void handleApiRequest(request, response, store);
     });
     const io = new Server<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, HraiSocketData>(http, {
-        // The editor is served from a different origin during development.
-        cors: { origin: true },
+        // Locally the editor is served from a different loopback port. A public instance trusts
+        // only its configured origins: a sibling subdomain would otherwise ride the cookie.
+        cors: { origin: policy.public ? (origin, callback) => callback(null, isOriginAllowed(origin)) : true },
+        // CORS does not cover a WebSocket upgrade, so the origin is checked on the handshake too.
+        allowRequest: (request, callback) => callback(null, !policy.public || isOriginAllowed(request.headers.origin)),
         maxHttpBufferSize: SOCKET_BUFFER_BYTES,
     });
     const hrai = io.of("/hrai");
@@ -212,7 +229,7 @@ export function startServer(port = PORT, options: ServerOptions = {}) {
     // would vanish. Middleware finishes before the client is told it is connected.
     hrai.use((socket, next) => {
         store.load()
-            .then(() => store.userForSession(parseCookies(socket.handshake.headers.cookie)[SESSION_COOKIE]))
+            .then(() => store.userForSession(sessionTokenFrom(socket.handshake.headers.cookie)))
             .then((user) => {
                 socket.data.user = user;
                 next();
@@ -243,8 +260,25 @@ async function resolveModelChoice(
         ...chosen,
         ...(preferences.thinkingLevel === "default" ? {} : { thinkingLevel: preferences.thinkingLevel }),
     });
+    const policy = deploymentPolicy();
+    if (!policy.allowsProvider(chosen.provider)) {
+        throw new ModelNotAllowedError(`provider ${chosen.provider} is not allowed on this server`);
+    }
     const runtime = await runtimeFor(user.id);
+    if (!policy.allowsSubscriptions && runtime.isUsingSubscription(chosen.provider)) {
+        throw new ModelNotAllowedError(`a subscription login for ${chosen.provider} may not serve this server`);
+    }
     return { model, resolved: resolveModel(runtime, model), options: { runtime, owner: user.id } };
+}
+
+/**
+ * Whether a profile may add or remove provider credentials.
+ * @param user The signed-in profile.
+ * @param user.role Its role.
+ * @returns True when the deployment lets this profile manage credentials.
+ */
+function mayManageCredentials(user: { role: Role }): boolean {
+    return !deploymentPolicy().parentManagesCredentials || user.role === "parent";
 }
 
 /**
@@ -352,6 +386,14 @@ function parseProjectId(payload: unknown): string | null {
                 socket.emit("provider:login:done", { providerId, ok: false, error: "profile required" });
                 return;
             }
+            if (!mayManageCredentials(user)) {
+                socket.emit("provider:login:done", { providerId, ok: false, error: "parent required" });
+                return;
+            }
+            if (!deploymentPolicy().allowsLogin(providerId, type)) {
+                socket.emit("provider:login:done", { providerId, ok: false, error: "provider not allowed" });
+                return;
+            }
             if (login) {
                 socket.emit("provider:login:done", { providerId, ok: false, error: "another login is running" });
                 return;
@@ -396,6 +438,10 @@ function parseProjectId(payload: unknown): string | null {
             if (typeof payload !== "object" || payload === null || !user) return;
             const { providerId } = payload as Record<string, unknown>;
             if (typeof providerId !== "string" || !/^[a-z0-9-]{1,64}$/.test(providerId)) return;
+            if (!mayManageCredentials(user)) {
+                socket.emit("provider:logout:done", { providerId, ok: false, error: "parent required" });
+                return;
+            }
             void runtimeFor(user.id)
                 .then((runtime) => runtime.logout(providerId))
                 .then(() => socket.emit("provider:logout:done", { providerId, ok: true }))
@@ -454,6 +500,10 @@ function parseProjectId(payload: unknown): string | null {
             if (!mode || !session.hasWorkspace) return;
             if (!user) {
                 socket.emit("error", {message: SIGN_IN_PROMPT});
+                return;
+            }
+            if (!deploymentPolicy().aiEnabled) {
+                socket.emit("error", {message: AI_OFF});
                 return;
             }
             if (modelCallPending) {
@@ -523,6 +573,10 @@ function parseProjectId(payload: unknown): string | null {
             if (!idea) return;
             if (!user) {
                 socket.emit("error", { message: SIGN_IN_PROMPT });
+                return;
+            }
+            if (!deploymentPolicy().aiEnabled) {
+                socket.emit("error", { message: AI_OFF });
                 return;
             }
             if (modelCallPending) {
@@ -721,6 +775,11 @@ function parseProjectId(payload: unknown): string | null {
                 return;
             }
 
+            if (!deploymentPolicy().aiEnabled) {
+                emitCanned(AI_OFF);
+                return;
+            }
+
             modelCallPending = true;
             socket.emit("thinking", {thinking: true});
 
@@ -763,7 +822,9 @@ function parseProjectId(payload: unknown): string | null {
                         session.history.pop();
                     }
                     socket.emit("error", {
-                        message: "Teď se mi nedaří přemýšlet. Zkus to prosím za chvilku znovu.",
+                        message: error instanceof ModelNotAllowedError ?
+                            "Vybraný model tu není povolený. Požádej rodiče, ať v nastavení pomocníka vyberou jiný." :
+                            "Teď se mi nedaří přemýšlet. Zkus to prosím za chvilku znovu.",
                     });
                 })
                 .finally(() => {

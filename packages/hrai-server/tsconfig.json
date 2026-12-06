@@ -19,7 +19,7 @@
     "noUncheckedIndexedAccess": true
   },
   "include": [
-    "scripts/reset-password.ts",
+    "scripts/*.ts",
     "src",
     "test",
     "vitest.config.ts"

@@ -1,3 +1,6 @@
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
 import {
     authPathFor,
@@ -5,10 +8,12 @@ import {
     localProviders,
     OPERATOR,
     parseModelRef,
+    resetRuntimes,
+    runtimeFor,
 } from "../src/pi-runtime.ts";
 
 const ENV_KEYS = [
-    "HRAI_DATA_DIR", "HRAI_PI_AUTH_PATH", "HRAI_OLLAMA_HOST", "HRAI_OLLAMA_MODELS", "HRAI_LLAMA_HOST", "HRAI_LLAMA_MODELS",
+    "HRAI_DATA_DIR", "HRAI_CREDENTIAL_KEY", "HRAI_PI_AUTH_PATH", "HRAI_OLLAMA_HOST", "HRAI_OLLAMA_MODELS", "HRAI_LLAMA_HOST", "HRAI_LLAMA_MODELS",
 ] as const;
 
 afterEach(() => {
@@ -63,5 +68,46 @@ describe("local providers", () => {
             ollama: {baseUrl: "http://localhost:11434/v1", apiKey: "ollama", models: ["qwen3:14b", "gemma4:latest"]},
             llama: {baseUrl: "http://llama:8080/v1", apiKey: "none", models: ["Qwen3.5-27B"]},
         });
+    });
+});
+
+describe("credentials at rest", () => {
+    it("encrypts a profile's credentials when a key is configured, moving a plain auth.json over", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "hrai-runtime-"));
+        try {
+            process.env.HRAI_DATA_DIR = directory;
+            process.env.HRAI_CREDENTIAL_KEY = Buffer.alloc(32, 3).toString("base64");
+            const plain = authPathFor("u1");
+            mkdirSync(join(plain, ".."), {recursive: true});
+            writeFileSync(plain, JSON.stringify({openrouter: {type: "api_key", key: "sk-or-v1-secret"}}));
+            resetRuntimes();
+
+            const runtime = await runtimeFor("u1");
+
+            expect(runtime.hasConfiguredAuth("openrouter")).toBe(true);
+            expect(existsSync(plain)).toBe(false);
+            const encrypted = join(directory, "pi", "users", "u1", "auth.enc");
+            expect(readFileSync(encrypted, "utf8")).not.toContain("sk-or-v1-secret");
+        } finally {
+            resetRuntimes();
+            rmSync(directory, {recursive: true, force: true});
+        }
+    });
+
+    it("keeps a plain auth.json without a key, as a local deployment always has", async () => {
+        const directory = mkdtempSync(join(tmpdir(), "hrai-runtime-"));
+        try {
+            process.env.HRAI_DATA_DIR = directory;
+            const plain = authPathFor("u1");
+            mkdirSync(join(plain, ".."), {recursive: true});
+            writeFileSync(plain, JSON.stringify({openrouter: {type: "api_key", key: "sk-or-v1-secret"}}));
+            resetRuntimes();
+
+            expect((await runtimeFor("u1")).hasConfiguredAuth("openrouter")).toBe(true);
+            expect(existsSync(plain)).toBe(true);
+        } finally {
+            resetRuntimes();
+            rmSync(directory, {recursive: true, force: true});
+        }
     });
 });

@@ -6,15 +6,22 @@ import { parseModelRef, THINKING_LEVELS, type ThinkingLevel } from "./pi-runtime
 
 const scrypt = promisify(nodeScrypt);
 
-export const SESSION_COOKIE = "hrai_session";
 const PASSWORD_HASH_BYTES = 64;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RESET_TTL_MS = 60 * 60 * 1000;
+const INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{3,32}$/;
 // Deliberately loose. The only authority on whether an address works is whether the mail
 // arrives, and a stricter pattern here would reject valid addresses a family actually uses.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+\.[^\s@]+$/;
 const MAX_EMAIL_LENGTH = 254;
+
+/**
+ * What a profile may manage. Only a parent adds or removes model-provider credentials on a
+ * public instance; a local instance does not ask.
+ */
+export type Role = "parent" | "child";
+export const ROLES: readonly Role[] = ["parent", "child"];
 
 export type AssistantPersona = "patient" | "socratic" | "coach";
 export type AssistantVerbosity = "concise" | "balanced" | "detailed";
@@ -48,7 +55,12 @@ interface UserRecord {
     displayName: string;
     /** Recovery address, usually a parent's. Absent for profiles created without one. */
     email?: string;
+    /** Empty for a profile that signs in through an OpenID provider: no password opens it. */
     passwordHash: string;
+    /** Issuer and subject of the OpenID identity this profile belongs to. */
+    oidcSubject?: string;
+    /** Absent on profiles written before roles existed, which are children. */
+    role?: Role;
     assistantPreferences: AssistantPreferences;
     createdAt: string;
 }
@@ -60,6 +72,11 @@ interface SessionRecord {
 
 interface ResetRecord {
     userId: string;
+    expiresAt: number;
+}
+
+interface InviteRecord {
+    role: Role;
     expiresAt: number;
 }
 
@@ -93,6 +110,7 @@ export interface PublicUser {
     username: string;
     displayName: string;
     email?: string;
+    role: Role;
     assistantPreferences: AssistantPreferences;
 }
 
@@ -127,6 +145,7 @@ function publicUser(user: UserRecord): PublicUser {
         username: user.username,
         displayName: user.displayName,
         ...(user.email ? { email: user.email } : {}),
+        role: user.role ?? "child",
         assistantPreferences: { ...user.assistantPreferences },
     };
 }
@@ -204,9 +223,39 @@ export class HraiStore {
     private loaded = false;
     private writeQueue: Promise<void> = Promise.resolve();
     private readonly filePath: string;
+    /**
+     * Unspent invites, keyed by hash like resets. A file of their own, read and written on
+     * every use rather than held in memory, so an invite made from the command line while the
+     * server runs is neither missed by it nor overwritten by its next save.
+     */
+    private readonly invitesPath: string;
+    private inviteQueue: Promise<unknown> = Promise.resolve();
 
     constructor(dataDirectory = process.env.HRAI_DATA_DIR ?? ".hrai-data") {
         this.filePath = join(dataDirectory, "store.json");
+        this.invitesPath = join(dataDirectory, "invites.json");
+    }
+
+    private updateInvites<T>(change: (invites: Record<string, InviteRecord>) => T): Promise<T> {
+        const result = this.inviteQueue.then(async () => {
+            let invites: Record<string, InviteRecord> = {};
+            try {
+                invites = JSON.parse(await readFile(this.invitesPath, "utf8")) as Record<string, InviteRecord>;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            }
+            const before = JSON.stringify(invites);
+            const value = change(invites);
+            const after = JSON.stringify(invites, null, 2);
+            if (JSON.stringify(invites) !== before) {
+                await mkdir(dirname(this.invitesPath), { recursive: true });
+                await writeFile(`${this.invitesPath}.tmp`, after, { encoding: "utf8", mode: 0o600 });
+                await rename(`${this.invitesPath}.tmp`, this.invitesPath);
+            }
+            return value;
+        });
+        this.inviteQueue = result.catch(() => undefined);
+        return result;
     }
 
     async load(): Promise<void> {
@@ -257,11 +306,59 @@ export class HraiStore {
         if (!this.loaded) throw new Error("HraiStore.load() must complete before use");
     }
 
+    /**
+     * Issues a single-use invite to register one profile.
+     * @param options What the invite grants.
+     * @param options.role The role the new profile gets.
+     * @param options.ttlMs How long the invite stays valid; two weeks by default.
+     * @returns The invite code. Only its hash is stored.
+     */
+    async createInvite(options: { role: Role; ttlMs?: number }): Promise<string> {
+        if (!ROLES.includes(options.role)) throw new Error(`unknown role ${String(options.role)}`);
+        const token = randomBytes(18).toString("base64url");
+        await this.updateInvites((invites) => {
+            const now = Date.now();
+            for (const [key, invite] of Object.entries(invites)) {
+                if (invite.expiresAt <= now) delete invites[key];
+            }
+            invites[sessionKey(token)] = { role: options.role, expiresAt: now + (options.ttlMs ?? INVITE_TTL_MS) };
+        });
+        return token;
+    }
+
+    /**
+     * Spends an invite.
+     * @param invite The invite code.
+     * @returns The role it grants, or null when it is unknown, spent or expired.
+     */
+    private spendInvite(invite: unknown): Promise<Role | null> {
+        return this.updateInvites((invites) => {
+            if (typeof invite !== "string" || !invite) return null;
+            const key = sessionKey(invite);
+            const record = invites[key];
+            if (!record) return null;
+            delete invites[key];
+            return record.expiresAt > Date.now() ? record.role : null;
+        });
+    }
+
+    /**
+     * Registers a profile.
+     * @param username Login name.
+     * @param password Plain-text password; only its scrypt hash is kept.
+     * @param displayName Name shown in the editor.
+     * @param email Optional recovery address.
+     * @param invite An invite code; when given it must be live, it is spent, and its role is
+     *     the profile's. Whether one is required is the caller's policy.
+     * @returns The new profile, signed in.
+     * @throws {Error} invalid_invite when the invite is unknown, spent or expired.
+     */
     async createUser(
         username: string,
         password: string,
         displayName?: string,
         email?: string,
+        invite?: unknown,
     ): Promise<AuthenticatedUser> {
         this.requireLoaded();
         const normalizedUsername = validateUsername(username);
@@ -271,12 +368,18 @@ export class HraiStore {
         if (this.data.users.some(user => user.username === normalizedUsername)) throw new Error("username_taken");
         const normalizedEmail = email === undefined || email === "" ? null : validateEmail(email);
         if (normalizedEmail === null && email !== undefined && email !== "") throw new Error("invalid_email");
+        // Spent only once everything else is valid, so a typo in the password does not burn it.
+        const role = invite === undefined ? "child" : await this.spendInvite(invite);
+        if (role === null) throw new Error("invalid_invite");
+        // The invite was awaited; the same username may have been taken meanwhile.
+        if (this.data.users.some(user => user.username === normalizedUsername)) throw new Error("username_taken");
         const user: UserRecord = {
             id: `u${randomBytes(12).toString("hex")}`,
             username: normalizedUsername,
             displayName: typeof displayName === "string" && displayName.trim() ? displayName.trim().slice(0, 80) : normalizedUsername,
             ...(normalizedEmail ? { email: normalizedEmail } : {}),
             passwordHash,
+            role,
             assistantPreferences: { ...DEFAULT_ASSISTANT_PREFERENCES },
             createdAt: now(),
         };
@@ -388,7 +491,9 @@ export class HraiStore {
         const user = this.data.users.find(candidate => (
             candidate.username === normalized || (candidate.email !== undefined && candidate.email === normalized)
         ));
-        if (!user?.email) return null;
+        // A profile that signs in through the provider has no password to reset, and a reset
+        // must not give it one: that would open a passkey account to whoever reads the mail.
+        if (!user?.email || user.oidcSubject) return null;
         // One live token per profile: a new request should retire the previous link.
         for (const [key, reset] of Object.entries(this.data.resets)) {
             if (reset.userId === user.id) delete this.data.resets[key];
@@ -441,6 +546,63 @@ export class HraiStore {
     listUsernames(): string[] {
         this.requireLoaded();
         return this.data.users.map(user => user.username);
+    }
+
+    /**
+     * Signs in the profile an OpenID identity belongs to, creating it on first sign-in.
+     *
+     * The provider is the authority on who may use hrai and who is a parent, so the role
+     * follows its group claim on every sign-in. Nothing else the provider knows (the email
+     * address included) is kept.
+     * @param identity Who the provider says signed in.
+     * @param identity.subject Issuer and subject.
+     * @param identity.usernameHint The provider's username, made unique here when taken.
+     * @param identity.displayName The name to show.
+     * @param identity.role The role the provider's groups grant.
+     * @returns The profile, signed in.
+     */
+    async signInWithOidc(identity: { subject: string; usernameHint: string; displayName: string; role: Role }): Promise<AuthenticatedUser> {
+        this.requireLoaded();
+        let user = this.data.users.find(candidate => candidate.oidcSubject === identity.subject);
+        if (user) {
+            user.role = identity.role;
+        } else {
+            const base = (identity.usernameHint.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 28) || "hrac").padEnd(3, "0");
+            let username = base;
+            for (let suffix = 2; this.data.users.some(candidate => candidate.username === username); suffix += 1) {
+                username = `${base}${suffix}`;
+            }
+            user = {
+                id: `u${randomBytes(12).toString("hex")}`,
+                username,
+                displayName: identity.displayName.slice(0, 80) || username,
+                passwordHash: "",
+                oidcSubject: identity.subject,
+                role: identity.role,
+                assistantPreferences: { ...DEFAULT_ASSISTANT_PREFERENCES },
+                createdAt: now(),
+            };
+            this.data.users.push(user);
+        }
+        const sessionToken = this.createSession(user.id);
+        await this.persist();
+        return { ...publicUser(user), sessionToken };
+    }
+
+    /**
+     * Changes what a profile may manage.
+     * @param username Profile to change.
+     * @param role The new role.
+     * @returns True when the profile existed.
+     */
+    async setRole(username: string, role: Role): Promise<boolean> {
+        this.requireLoaded();
+        if (!ROLES.includes(role)) throw new Error(`unknown role ${String(role)}`);
+        const user = this.data.users.find(candidate => candidate.username === validateUsername(username));
+        if (!user) return false;
+        user.role = role;
+        await this.persist();
+        return true;
     }
 
     async updateAssistantPreferences(userId: string, input: unknown): Promise<PublicUser | null> {
