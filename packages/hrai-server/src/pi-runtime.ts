@@ -7,10 +7,11 @@
  * child has an `auth.json` of their own under the data directory, written only by the login
  * flow, and a socket without a profile gets no runtime at all.
  */
-import {mkdirSync} from "node:fs";
+import {existsSync, mkdirSync, readFileSync, rmSync} from "node:fs";
 import {join} from "node:path";
-import type {Api, Model} from "@earendil-works/pi-ai";
+import type {Api, Credential, CredentialStore, Model} from "@earendil-works/pi-ai";
 import {ModelRuntime} from "@earendil-works/pi-coding-agent";
+import {credentialKey, EncryptedCredentialStore} from "./credential-store.ts";
 
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -64,11 +65,35 @@ export function localProviders(): Record<string, {baseUrl: string; apiKey: strin
 
 const runtimes = new Map<string, Promise<ModelRuntime>>();
 
+/**
+ * A profile's credentials, encrypted when `HRAI_CREDENTIAL_KEY` is set.
+ *
+ * A plain `auth.json` left from before the key was configured is moved into the encrypted
+ * store and removed, so turning encryption on never strands a login.
+ * @param userId Profile id; never the operator, whose credentials are the operator's file.
+ * @returns The store, or null to let pi use the plain file.
+ */
+async function profileCredentials(userId: string): Promise<CredentialStore | null> {
+    const key = credentialKey();
+    if (!key || userId === OPERATOR) return null;
+    const plainPath = authPathFor(userId);
+    const store = new EncryptedCredentialStore(join(plainPath, "..", "auth.enc"), key, userId);
+    if (existsSync(plainPath)) {
+        const plain = JSON.parse(readFileSync(plainPath, "utf8")) as Record<string, Credential>;
+        for (const [providerId, credential] of Object.entries(plain)) {
+            await store.modify(providerId, () => Promise.resolve(credential));
+        }
+        rmSync(plainPath);
+    }
+    return store;
+}
+
 async function createRuntime(userId: string): Promise<ModelRuntime> {
     const authPath = authPathFor(userId);
     mkdirSync(join(authPath, ".."), {recursive: true});
+    const credentials = await profileCredentials(userId);
     const runtime = await ModelRuntime.create({
-        authPath,
+        ...(credentials ? {credentials} : {authPath}),
         modelsPath: process.env.HRAI_PI_MODELS_PATH ?? join(piDirectory(), "models.json"),
         modelsStorePath: join(piDirectory(), "models-store.json"),
     });
