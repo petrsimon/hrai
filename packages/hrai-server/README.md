@@ -248,7 +248,7 @@ A local deployment trusts whoever reaches it. `HRAI_PUBLIC=1` is for an instance
 | - | - |
 | `HRAI_PUBLIC` | `1` turns public mode on. Unset, everything below keeps its local default. |
 | `HRAI_REGISTRATION` | `invite` (the public default) or `closed`; `open` is refused. Locally the default is `open`. |
-| `HRAI_ALLOWED_ORIGINS` | The editor's exact origin, e.g. `https://hrai.example.cz`. Publicly, mutating API requests and socket handshakes from any other origin are refused, loopback included; sibling subdomains are same-site and would otherwise carry the cookie. |
+| `HRAI_ALLOWED_ORIGINS` | The editor's exact origin, e.g. `https://hrai.cloud`. Publicly, mutating API requests and socket handshakes from any other origin are refused, loopback included; sibling subdomains are same-site and would otherwise carry the cookie. |
 | `HRAI_TRUST_PROXY` | `1` behind a reverse proxy: the client address for rate limiting is the last `X-Forwarded-For` entry. |
 | `HRAI_AI_PROVIDERS` | Comma-separated pi providers the tutor may use, e.g. `openrouter`. **Unset, AI is off**: the tutor says so and calls no model. Locally, unset means every provider. |
 | `HRAI_CREDENTIAL_KEY` | 32 bytes of base64 (`openssl rand -base64 32`). Encrypts each profile's credentials at rest (`pi/users/<id>/auth.enc`, AES-256-GCM); a plain `auth.json` found on start is moved over. Required publicly once `HRAI_AI_PROVIDERS` is set. Keep it outside the data volume and its backups. Optional locally. |
@@ -261,9 +261,9 @@ the authorization code flow with PKCE. Any OpenID provider works the same way.
 
 | Variable | Meaning |
 | - | - |
-| `HRAI_OIDC_ISSUER` | The provider's issuer URL. Unset, there is no provider sign-in. |
+| `HRAI_OIDC_ISSUER` | The provider's issuer URL, e.g. `https://id.hrai.cloud`. Unset, there is no provider sign-in. |
 | `HRAI_OIDC_CLIENT_ID`, `HRAI_OIDC_CLIENT_SECRET` | The client registered at the provider. Without a secret the client is public and relies on PKCE. |
-| `HRAI_OIDC_REDIRECT_URI` | The callback to register at the provider; default `$HRAI_EDITOR_URL/api/auth/oidc/callback`. |
+| `HRAI_OIDC_REDIRECT_URI` | The callback to register at the provider; default `$HRAI_EDITOR_URL/api/auth/oidc/callback`, e.g. `https://hrai.cloud/api/auth/oidc/callback`. |
 | `HRAI_OIDC_ALLOWED_GROUP` | Only members of this provider group may sign in. |
 | `HRAI_OIDC_PARENT_GROUP` | Members of this group are parents; the role follows the group on every sign-in. |
 | `HRAI_OIDC_LABEL` | The sign-in button's label; default `Pocket ID`. |
