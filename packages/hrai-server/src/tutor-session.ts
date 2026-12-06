@@ -61,13 +61,16 @@ export class TutorSession {
     private sockets = 0;
     private idleTimer: NodeJS.Timeout | undefined;
     private readonly stopForwarding: () => void;
+    readonly key: string;
+    readonly owner: string;
+    private readonly pi: AgentSession;
+    private readonly onDispose: () => void;
 
-    private constructor(
-        readonly key: string,
-        readonly owner: string,
-        private readonly pi: AgentSession,
-        private readonly onDispose: () => void,
-    ) {
+    private constructor(key: string, owner: string, pi: AgentSession, onDispose: () => void) {
+        this.key = key;
+        this.owner = owner;
+        this.pi = pi;
+        this.onDispose = onDispose;
         this.stopForwarding = forwardSessionEvents(pi, owner, undefined, () => `t${this.turnCount}`);
     }
 
