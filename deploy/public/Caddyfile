@@ -1,0 +1,58 @@
+# Public edge for hrai. TLS certificates come from Let's Encrypt; Caddy's default key exchange
+# prefers the post-quantum hybrid X25519MLKEM768 and HTTP/3 is on (443/udp).
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), geolocation=(), payment=(), usb=()"
+		-Server
+	}
+}
+
+{$HRAI_DOMAIN} {
+	import common
+	header X-Frame-Options DENY
+
+	# The hrai server reads the client address from the last X-Forwarded-For entry, so the API
+	# and socket must reach it straight from Caddy, not through the editor's nginx.
+	@hrai path /api/* /socket.io/*
+	handle @hrai {
+		reverse_proxy hrai:8791
+	}
+	handle {
+		reverse_proxy editor:8080
+	}
+}
+
+id.{$HRAI_DOMAIN} {
+	import common
+	reverse_proxy pocket-id:1411
+}
+
+auth.{$HRAI_DOMAIN} {
+	import common
+	reverse_proxy tinyauth:3000
+}
+
+hry.{$HRAI_DOMAIN} {
+	import common
+	# Games may run any script they ship, but may not call out to other sites or be framed
+	# elsewhere.
+	header Content-Security-Policy "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-ancestors 'self'"
+	root * /srv/games
+
+	@public path / /index.html /public/*
+	handle @public {
+		file_server
+	}
+	handle {
+		forward_auth tinyauth:3000 {
+			uri /api/auth/caddy
+			copy_headers Remote-User Remote-Groups
+		}
+		file_server
+	}
+}

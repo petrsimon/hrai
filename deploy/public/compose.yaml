@@ -1,0 +1,169 @@
+# Public hrai stack: Caddy in front of the editor, the hrai server, Pocket ID and Tinyauth.
+# No GPU, no llama.cpp, no whisper. Runbook: docs/admin-runbook.md.
+#
+# Only Caddy publishes ports. Everything else sits on the internal `backend` network, which has
+# no route out of the Docker bridge: a compromised service cannot reach the internet, the host's
+# other services or the tailnet.
+
+name: hrai-public
+
+x-hardened: &hardened
+  user: "${HRAI_UID:?set HRAI_UID}:${HRAI_GID:?set HRAI_GID}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp:size=64m]
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  caddy:
+    <<: *hardened
+    image: caddy:2.11.9-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      HRAI_DOMAIN: ${HRAI_DOMAIN:?set HRAI_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${HRAI_ROOT:?set HRAI_ROOT}/data/caddy:/data
+      - ${HRAI_ROOT}/games:/srv/games:ro
+    tmpfs: ["/tmp:size=64m", "/config:size=8m,mode=1777"]
+    networks:
+      edge: {}
+      backend:
+        # hrai fetches the OpenID discovery document and keys from the public issuer URL; on the
+        # internal network that name must lead to Caddy rather than out to the internet.
+        aliases: ["id.${HRAI_DOMAIN}"]
+    mem_limit: 256m
+    pids_limit: 256
+    cpus: 1.0
+
+  editor:
+    <<: *hardened
+    image: hrai-editor:${HRAI_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: docker/editor.Dockerfile
+    networks: [backend]
+    mem_limit: 128m
+    pids_limit: 64
+    cpus: 0.5
+
+  hrai:
+    <<: *hardened
+    image: hrai-server:${HRAI_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: docker/hrai.Dockerfile
+    environment:
+      HOME: /tmp
+      HRAI_DATA_DIR: /data
+      HRAI_PORT: "8791"
+      HRAI_PUBLIC: "1"
+      HRAI_TRUST_PROXY: "1"
+      HRAI_REGISTRATION: invite
+      HRAI_EDITOR_URL: https://${HRAI_DOMAIN}
+      HRAI_ALLOWED_ORIGINS: https://${HRAI_DOMAIN}
+      # Provider sign-in switches on once the Pocket ID client exists (HRAI_OIDC_CLIENT_ID set).
+      HRAI_OIDC_ISSUER: ${HRAI_OIDC_CLIENT_ID:+https://id.${HRAI_DOMAIN}}
+      HRAI_OIDC_CLIENT_ID: ${HRAI_OIDC_CLIENT_ID:-}
+      HRAI_OIDC_CLIENT_SECRET: ${HRAI_OIDC_CLIENT_SECRET:-}
+      HRAI_OIDC_ALLOWED_GROUP: ${HRAI_OIDC_ALLOWED_GROUP:-hrai}
+      HRAI_OIDC_PARENT_GROUP: ${HRAI_OIDC_PARENT_GROUP:-hrai-parents}
+      # AI stays off until HRAI_AI_PROVIDERS is set; the backend network has no route to a
+      # provider anyway, so enabling AI also means giving this service an egress network.
+    volumes:
+      - ${HRAI_ROOT}/data/hrai:/data
+    networks: [backend]
+    mem_limit: 1g
+    pids_limit: 256
+    cpus: 2.0
+
+  pocket-id:
+    <<: *hardened
+    image: ghcr.io/pocket-id/pocket-id:v2.19.3-distroless
+    environment:
+      APP_URL: https://id.${HRAI_DOMAIN}
+      TRUST_PROXY: "true"
+      ENCRYPTION_KEY_FILE: /run/secrets/pocket_id_encryption_key
+      ANALYTICS_DISABLED: "true"
+      VERSION_CHECK_DISABLED: "true"
+    secrets: [pocket_id_encryption_key]
+    volumes:
+      - ${HRAI_ROOT}/data/pocket-id:/app/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "/app/pocket-id", "healthcheck"]
+      interval: 90s
+      timeout: 5s
+      retries: 2
+      start_period: 10s
+    mem_limit: 256m
+    pids_limit: 128
+    cpus: 1.0
+
+  tinyauth:
+    <<: *hardened
+    image: ghcr.io/tinyauthapp/tinyauth:v5.2.0-distroless
+    environment:
+      TINYAUTH_APPURL: https://auth.${HRAI_DOMAIN}
+      TINYAUTH_ANALYTICS_ENABLED: "false"
+      TINYAUTH_RESOURCES_ENABLED: "false"
+      TINYAUTH_LABELPROVIDER: none
+      TINYAUTH_AUTH_SECURECOOKIE: "true"
+      TINYAUTH_AUTH_TRUSTEDPROXIES: 172.31.250.0/24
+      TINYAUTH_AUTH_SESSIONEXPIRY: "604800"
+      # Deny by default: a host without an app entry below gets no access at all.
+      TINYAUTH_AUTH_ACLS_POLICY: deny
+      TINYAUTH_OAUTH_AUTOREDIRECT: pocketid
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_NAME: Pocket ID
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_CLIENTID: ${TINYAUTH_POCKETID_CLIENT_ID:-}
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_CLIENTSECRETFILE: /run/secrets/tinyauth_pocketid_client_secret
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_AUTHURL: https://id.${HRAI_DOMAIN}/authorize
+      # Server-to-server calls stay on the backend network.
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_TOKENURL: http://pocket-id:1411/api/oidc/token
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_USERINFOURL: http://pocket-id:1411/api/oidc/userinfo
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_REDIRECTURL: https://auth.${HRAI_DOMAIN}/api/oauth/callback/pocketid
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_SCOPES: openid,email,profile,groups
+      TINYAUTH_OAUTH_PROVIDERS_POCKETID_CLAIMS_GROUPS: groups
+      TINYAUTH_APPS_HRY_CONFIG_DOMAIN: hry.${HRAI_DOMAIN}
+      TINYAUTH_APPS_HRY_OAUTH_GROUPS: ${HRY_GROUP:-hry}
+    secrets: [tinyauth_pocketid_client_secret]
+    volumes:
+      - ${HRAI_ROOT}/data/tinyauth:/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "tinyauth", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    mem_limit: 128m
+    pids_limit: 64
+    cpus: 0.5
+
+secrets:
+  pocket_id_encryption_key:
+    file: ${HRAI_ROOT}/secrets/pocket_id_encryption_key
+  tinyauth_pocketid_client_secret:
+    file: ${HRAI_ROOT}/secrets/tinyauth_pocketid_client_secret
+
+networks:
+  # Fixed subnets, so the host firewall (host/docker-guard.sh) can keep them away from the host's
+  # own services and the tailnet.
+  edge:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.31.249.0/24
+        - subnet: fd68:7261:6900:249::/64
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
