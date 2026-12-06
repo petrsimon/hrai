@@ -148,6 +148,12 @@ the core-browser mins of that query.
   `llama`. See the package README.
 - The tutor is a persistent pi agent session per profile and project with a `tell_child` tool
   that is the only path to the child; the pedagogical policy runs on its arguments.
+- `HRAI_PUBLIC=1` is public mode: invite-only registration (`npm run invite`), `__Host-` cookie,
+  origin checks against `HRAI_ALLOWED_ORIGINS`, rate-limited sign-in, AI off unless
+  `HRAI_AI_PROVIDERS` lists providers, API-key logins only and by a parent, credentials encrypted
+  with `HRAI_CREDENTIAL_KEY`. Without it a local deployment behaves as before. See the README.
+- The server runs under `node --experimental-strip-types`: no parameter properties, enums or
+  namespaces in `src/` (`test/strip-types.test.ts` guards this).
 - Every turn is logged to `$HRAI_DATA_DIR/agent-log/YYYY-MM-DD.jsonl` with no flag set, is shown
   live in the editor panel's Záznam tab, and is mirrored to the terminal when `HRAI_AGENT_TRACE`
   is `1` or a file path. A log holds the child's project text — treat it as project data.

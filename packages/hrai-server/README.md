@@ -240,6 +240,42 @@ save will write the old password back.
 
 For local Docker deployment, see [`docker/README.md`](../../docker/README.md).
 
+### A public instance
+
+A local deployment trusts whoever reaches it. `HRAI_PUBLIC=1` is for an instance on the internet:
+
+| Variable | Effect in public mode |
+| - | - |
+| `HRAI_PUBLIC` | `1` turns public mode on. Unset, everything below keeps its local default. |
+| `HRAI_REGISTRATION` | `invite` (the public default) or `closed`; `open` is refused. Locally the default is `open`. |
+| `HRAI_ALLOWED_ORIGINS` | The editor's exact origin, e.g. `https://hrai.example.cz`. Publicly, mutating API requests and socket handshakes from any other origin are refused, loopback included; sibling subdomains are same-site and would otherwise carry the cookie. |
+| `HRAI_TRUST_PROXY` | `1` behind a reverse proxy: the client address for rate limiting is the last `X-Forwarded-For` entry. |
+| `HRAI_AI_PROVIDERS` | Comma-separated pi providers the tutor may use, e.g. `openrouter`. **Unset, AI is off**: the tutor says so and calls no model. Locally, unset means every provider. |
+| `HRAI_CREDENTIAL_KEY` | 32 bytes of base64 (`openssl rand -base64 32`). Encrypts each profile's credentials at rest (`pi/users/<id>/auth.enc`, AES-256-GCM); a plain `auth.json` found on start is moved over. Required publicly once `HRAI_AI_PROVIDERS` is set. Keep it outside the data volume and its backups. Optional locally. |
+
+What else changes publicly:
+
+- The session cookie is `__Host-hrai_session`, always `Secure`, so the editor, `/api` and
+  `/socket.io` must share one HTTPS origin.
+- Registration needs an invite. Invites are single-use, valid 14 days by default, and carry a role:
+
+  ```sh
+  npm run invite --workspace=packages/hrai-server                 # one child
+  npm run invite --workspace=packages/hrai-server -- --parent     # one parent
+  npm run invite --workspace=packages/hrai-server -- --role <username> parent
+  ```
+
+  Invites live in `$HRAI_DATA_DIR/invites.json`, which the server reads on each registration, so a
+  new invite works at once. A role change edits the store and needs a restart, like
+  `reset-password`.
+- Only a profile with the `parent` role logs in to or out of a provider.
+- Only API-key logins are offered. Subscription (OAuth) logins are refused, and a stored one is
+  not used: consumer plans are licensed to their owner, and Anthropic's and Google's terms forbid
+  serving them through another product.
+- Sign-in is limited to 10 attempts per username and auth requests to 60 per address, each per
+  15 minutes; the answer is `429` with `Retry-After`.
+- Importing a Scratch project by URL needs a signed-in profile.
+
 ## Goal-driven custom games
 
 A custom game starts in the chat as a proposal, not an active tutorial. The editor collects the
