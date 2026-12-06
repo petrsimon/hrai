@@ -2,8 +2,9 @@
 // Tailscale admin console; do not paste over a policy that has other rules.
 //
 // Tailscale denies by default. The node `assistant` is tagged tag:public-host, which takes it out
-// of autogroup:member, so the member rule below no longer lets it reach anything. The only thing
-// it may open is opensprinkler's API, which zavlaha (on the same host) needs.
+// of autogroup:member, so the member rule below no longer lets it reach anything. It may open only
+// opensprinkler's API, which zavlaha (on the same host) needs, and the Synology's append-only
+// backup server.
 {
 	"tagOwners": {
 		"tag:public-host": ["autogroup:admin"],
@@ -11,20 +12,23 @@
 
 	"hosts": {
 		"opensprinkler": "100.115.149.31",
+		"synology": "100.101.90.37",
 	},
 
 	"acls": [
 		// Own devices keep reaching everything, the public host included.
 		{"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]},
-		// The public host may only drive the sprinklers.
+		// zavlaha drives the sprinklers.
 		{"action": "accept", "src": ["tag:public-host"], "dst": ["opensprinkler:8080"]},
+		// Nightly backups go to the Synology's restic server.
+		{"action": "accept", "src": ["tag:public-host"], "dst": ["synology:8000"]},
 	],
 
 	"tests": [
 		{
 			"src":    "tag:public-host",
-			"accept": ["opensprinkler:8080"],
-			"deny":   ["opensprinkler:22", "100.118.158.7:8123", "100.101.90.37:5001", "100.66.87.71:22"],
+			"accept": ["opensprinkler:8080", "synology:8000"],
+			"deny":   ["opensprinkler:22", "synology:5001", "synology:22", "100.118.158.7:8123", "100.66.87.71:22"],
 		},
 	],
 }

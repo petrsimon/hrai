@@ -17,5 +17,5 @@ restic backup --tag hrai /srv/hrai/data /srv/hrai/games /srv/hrai/secrets /srv/h
 "${compose[@]}" start "${stateful[@]}"
 trap - EXIT
 
-restic forget --tag hrai --prune --keep-daily 7 --keep-weekly 5 --keep-monthly 12
+# The server is append-only, so pruning happens on the Synology (prune.sh), not here.
 restic check --read-data-subset 2%

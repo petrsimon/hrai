@@ -28,7 +28,8 @@ The public stack is the part of the VPS most likely to be attacked. These measur
 attacker who breaks into it can reach:
 
 - **Tailscale:** the node carries `tag:public-host` and may only open opensprinkler's API, which
-  zavlaha needs. It cannot reach any other tailnet device. Policy:
+  zavlaha needs, and the Synology's append-only backup server. It cannot reach any other tailnet
+  device or port. Policy:
   [`tailscale-policy.hujson`](../deploy/public/tailscale-policy.hujson).
 - **Docker networks:**
   - Only Caddy is on `edge`, the network with internet access.
@@ -316,45 +317,42 @@ services are unaffected either way, and data stays in `/srv/hrai/data`.
 
 ## Backups
 
-restic copies `/srv/hrai/{data,games,secrets}` and `deploy/.env` every night at 03:30 to a
-Hetzner Storage Box (BX11) over SFTP on port 23. `hrai`, `pocket-id` and `tinyauth` stop for the
-copy so their SQLite and JSON state is consistent; that takes well under a minute. Retention is 7
-daily, 5 weekly and 12 monthly snapshots. Each run also verifies 2 % of the data.
+restic copies `/srv/hrai/{data,games,secrets}` and `deploy/.env` every night at 03:30 to the home
+Synology (`synology220`), over the tailnet, into a restic REST server running in Container
+Manager. `hrai`, `pocket-id` and `tinyauth` stop for the copy so their SQLite and JSON state is
+consistent; that takes well under a minute. Each run also verifies 2 % of the data. Everything is
+encrypted by restic on the VPS before it leaves.
+
+The REST server is **append-only**: the VPS can add snapshots but cannot delete or rewrite them,
+so whoever takes over the VPS cannot destroy its backups. Old snapshots are removed on the
+Synology itself, monthly, keeping 7 daily, 5 weekly and 12 monthly. The Tailscale policy lets the
+public host reach the Synology on port 8000 only.
 
 ### Setup
 
-1. In the Hetzner Console, order a Storage Box BX11.
-   - Enable SSH support and external reachability.
-   - Create a sub-account (`…-sub1`) with base directory `hrai`.
-   - Turn on the Storage Box's own snapshot plan. A root compromise of the VPS can delete restic
-     snapshots, but not the Storage Box snapshots.
-2. On the VPS, install restic and create the key:
+1. On the Synology, create the shared folder `backup` and the folder `backup/restic`.
+2. In Container Manager → Project → Create, use
+   [`backup/synology-compose.yaml`](../deploy/public/backup/synology-compose.yaml).
+3. Create the backup user. The server reads its user file only at start, so restart it:
+
+   ```sh
+   sudo docker exec -it <rest-server container> create_user hrai-backup
+   sudo docker restart <rest-server container>
+   ```
+
+   Generate a long random password for it and keep it in the password manager.
+4. On the VPS, install restic and create the repository password. Keep a copy of it in the
+   password manager too: without it the backups cannot be read.
 
    ```sh
    sudo apt install -y restic
-   sudo ssh-keygen -t ed25519 -N '' -f /root/.ssh/hrai-backup -C hrai-backup
-   ```
-
-3. Add the public key to the sub-account (Console → Storage Box → sub-account → SSH keys).
-4. Append [`backup/ssh_config.example`](../deploy/public/backup/ssh_config.example) to
-   `/root/.ssh/config`, using the real sub-account name.
-5. Accept the host key once:
-
-   ```sh
-   sudo ssh hrai-backup ls
-   ```
-
-6. Create the repository password and keep a copy in the password manager. Without it the backups
-   cannot be read:
-
-   ```sh
    sudo install -d -m 700 /etc/hrai-backup
    sudo sh -c 'umask 077; openssl rand -base64 33 > /etc/hrai-backup/password'
    ```
 
-7. Copy [`backup/env.example`](../deploy/public/backup/env.example) to `/etc/hrai-backup/env`
-   with mode 600.
-8. Initialise the repository and install the timer:
+5. Copy [`backup/env.example`](../deploy/public/backup/env.example) to `/etc/hrai-backup/env`
+   with mode 600, and fill in `RESTIC_REST_PASSWORD`.
+6. Initialise the repository and install the timer:
 
    ```sh
    sudo sh -c 'set -a; . /etc/hrai-backup/env; restic init'
@@ -363,6 +361,21 @@ daily, 5 weekly and 12 monthly snapshots. Each run also verifies 2 % of the data
    sudo systemctl daemon-reload && sudo systemctl enable --now hrai-backup.timer
    sudo systemctl start hrai-backup.service && journalctl -u hrai-backup -n 30
    ```
+
+7. Pruning on the Synology:
+   - Save the repository password as `/volume1/backup/hrai-backup.password`, owned by root, mode
+     600.
+   - Copy [`backup/prune.sh`](../deploy/public/backup/prune.sh) to the Synology.
+   - In DSM → Control Panel → Task Scheduler, add a monthly user-defined script that runs as
+     root: `sh /volume1/backup/prune.sh`.
+8. Check that deleting is refused from the VPS. This must fail with an error:
+
+   ```sh
+   sudo sh -c 'set -a; . /etc/hrai-backup/env; restic forget --keep-last 1'
+   ```
+
+The Synology's own disks are the only copy. Hyper Backup of the `backup` folder to an external
+disk or another place adds a second one.
 
 ### Restore test
 
@@ -386,7 +399,8 @@ A full restore follows the same steps:
 1. Prepare the new host:
    - Install Docker.
    - Run `host/setup.sh`. Skip `hrai-docker-guard` if the host runs nothing else.
-   - Restore the latest backup into `/srv/hrai`.
+   - Restore the latest backup into `/srv/hrai` (allow the new host to reach the Synology in the
+     Tailscale policy first).
 2. Run `ship.sh newhost`.
 3. Lower the DNS TTL a day ahead, then point the A and AAAA records at the new host.
 4. Start the stack and run [Verification](#verification).
