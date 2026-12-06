@@ -167,6 +167,10 @@ the registrar at Forpsi. Every record is **DNS only**
 
 There is no wildcard record. Add a name only when a service needs it.
 
+DNSSEC is not active. Cloudflare signs the zone (key tag 2371, algorithm 13), but Forpsi accepts DS
+records only for domains on its own nameservers, so the registry has no DS. Forpsi support could
+add it by hand, or the domain could move to Cloudflare Registrar, which sets DNSSEC up itself.
+
 Universal SSL is disabled in Cloudflare (SSL/TLS → Edge Certificates). Nothing is proxied, so it
 serves no purpose, and while it is on Cloudflare adds CAA records for its own certificate
 authorities, wildcards included, which overrides the CAA records above.
