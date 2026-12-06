@@ -82,8 +82,17 @@ const messages = defineMessages({
     username: {id: 'gui.hrai.username', defaultMessage: 'Username', description: 'account username field'},
     password: {id: 'gui.hrai.password', defaultMessage: 'Password', description: 'account password field'},
     requestFailed: {id: 'gui.hrai.requestFailed', defaultMessage: 'Something went wrong. Try again.', description: 'generic account request error'},
-    assistantSettings: {id: 'gui.hrai.assistantSettings', defaultMessage: 'Assistant settings', description: 'assistant settings dialog heading'}
+    assistantSettings: {id: 'gui.hrai.assistantSettings', defaultMessage: 'Assistant settings', description: 'assistant settings dialog heading'},
+    signInWithProvider: {id: 'gui.hrai.signInWithProvider', defaultMessage: 'Sign in with {provider}', description: 'button that signs in through the OpenID provider, e.g. Pocket ID with a passkey'},
+    inviteCode: {id: 'gui.hrai.inviteCode', defaultMessage: 'Invite code', description: 'registration field for the single-use invite code'},
+    inviteInvalid: {id: 'gui.hrai.inviteInvalid', defaultMessage: 'That invite code does not work. Ask for a new one.', description: 'missing, wrong, spent or expired invite code'},
+    loginNotAllowed: {id: 'gui.hrai.loginNotAllowed', defaultMessage: 'This account is not allowed to use HRAI yet. Ask the grown-up who invited you.', description: 'the OpenID provider signed the person in but they are not in the HRAI group'},
+    loginFailed: {id: 'gui.hrai.loginFailed', defaultMessage: 'Signing in did not finish. Try again.', description: 'the OpenID sign-in failed or expired'},
+    tooManyAttempts: {id: 'gui.hrai.tooManyAttempts', defaultMessage: 'Too many attempts. Wait a few minutes and try again.', description: 'sign-in rate limit reached'}
 });
+
+/** What the server allows before anyone signs in; a server that cannot say keeps local defaults. */
+const LOCAL_AUTH_OPTIONS = {passwordLogin: true, registration: 'open', oidc: null};
 
 // webpack's DefinePlugin substitutes this expression at build time. A `typeof process`
 // guard would defeat it: the identifier itself does not exist in the browser bundle.
@@ -151,21 +160,34 @@ const serverErrorMessage = (code, registering) => {
     case 'invalid_credentials': return messages.authFailed;
     case 'invalid_email': return messages.emailInvalid;
     case 'invalid_reset_token': return messages.resetFailed;
+    case 'invite_required':
+    case 'invalid_invite': return messages.inviteInvalid;
+    case 'too_many_attempts': return messages.tooManyAttempts;
+    case 'not_allowed': return messages.loginNotAllowed;
+    case 'login_failed': return messages.loginFailed;
     default: return registering ? messages.registerFailed : messages.authFailed;
     }
 };
 
 const hintStyle = {opacity: 0.75};
 
-const HraiAuthForm = ({defaultRegistering = false, onClose, onSuccess}) => {
+const HraiAuthForm = ({
+    authOptions = LOCAL_AUTH_OPTIONS,
+    defaultRegistering = false,
+    loginError = null,
+    onClose,
+    onSuccess
+}) => {
     const intl = useIntl();
-    const [mode, setMode] = React.useState(defaultRegistering ? 'register' : 'login');
+    const canRegister = authOptions.passwordLogin && authOptions.registration !== 'closed';
+    const [mode, setMode] = React.useState(defaultRegistering && canRegister ? 'register' : 'login');
+    const [invite, setInvite] = React.useState('');
     const [username, setUsername] = React.useState('');
     const [password, setPassword] = React.useState('');
     const [displayName, setDisplayName] = React.useState('');
     const [email, setEmail] = React.useState('');
     const [identifier, setIdentifier] = React.useState('');
-    const [error, setError] = React.useState(null);
+    const [error, setError] = React.useState(loginError ? serverErrorMessage(loginError, false) : null);
     const [notice, setNotice] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
 
@@ -207,7 +229,8 @@ const HraiAuthForm = ({defaultRegistering = false, onClose, onSuccess}) => {
                     username,
                     password,
                     displayName: displayName || undefined,
-                    email: registering && email ? email : undefined
+                    email: registering && email ? email : undefined,
+                    invite: registering && authOptions.registration === 'invite' ? invite : undefined
                 })
             });
             onSuccess(user);
@@ -224,6 +247,34 @@ const HraiAuthForm = ({defaultRegistering = false, onClose, onSuccess}) => {
     const submitLabel = mode === 'forgot' ? messages.forgotSubmit :
         registering ? messages.createProfileButton : messages.signInButton;
 
+    const providerLink = authOptions.oidc ? (
+        // A plain link: the sign-in is a full-page round trip through the provider and back.
+        <a
+            className="button"
+            href={`${apiBase().replace(/\/$/, '')}/api/auth/oidc/start`}
+            style={{textAlign: 'center'}}
+        >
+            <FormattedMessage {...messages.signInWithProvider} values={{provider: authOptions.oidc.label}} />
+        </a>
+    ) : null;
+
+    if (!authOptions.passwordLogin) {
+        return (
+            <div style={{display: 'grid', gap: '0.5rem', padding: '0.75rem'}}>
+                <strong>
+                    <FormattedMessage {...messages.signIn} />
+                </strong>
+                {error ? <small role="alert"><FormattedMessage {...error} /></small> : null}
+                {providerLink}
+                {onClose ? (
+                    <button type="button" onClick={onClose}>
+                        <FormattedMessage {...messages.cancel} />
+                    </button>
+                ) : null}
+            </div>
+        );
+    }
+
     // noValidate: the browser's own bubbles for `required` and `minLength` block submission
     // silently enough to read as a dead button. The rules below are always on screen instead.
     return (
@@ -231,6 +282,18 @@ const HraiAuthForm = ({defaultRegistering = false, onClose, onSuccess}) => {
             <strong>
                 <FormattedMessage {...heading} />
             </strong>
+            {mode === 'login' ? providerLink : null}
+            {registering && authOptions.registration === 'invite' ? (
+                <input
+                    aria-label={intl.formatMessage(messages.inviteCode)}
+                    placeholder={intl.formatMessage(messages.inviteCode)}
+                    value={invite}
+                    onChange={(event) => setInvite(event.target.value.trim())}
+                    autoComplete="off"
+                    maxLength={64}
+                    required
+                />
+            ) : null}
             {mode === 'forgot' ? (
                 <input
                     aria-label={intl.formatMessage(messages.forgotIdentifier)}
@@ -307,9 +370,11 @@ const HraiAuthForm = ({defaultRegistering = false, onClose, onSuccess}) => {
                 </button>
             ) : (
                 <>
-                    <button type="button" onClick={() => setMode(registering ? 'login' : 'register')}>
-                        <FormattedMessage {...(registering ? messages.switchToLogin : messages.createProfileLink)} />
-                    </button>
+                    {canRegister ? (
+                        <button type="button" onClick={() => setMode(registering ? 'login' : 'register')}>
+                            <FormattedMessage {...(registering ? messages.switchToLogin : messages.createProfileLink)} />
+                        </button>
+                    ) : null}
                     {registering ? null : (
                         <button type="button" onClick={() => setMode('forgot')}>
                             <FormattedMessage {...messages.forgotLink} />
@@ -327,7 +392,13 @@ const HraiAuthForm = ({defaultRegistering = false, onClose, onSuccess}) => {
 };
 
 HraiAuthForm.propTypes = {
+    authOptions: PropTypes.shape({
+        passwordLogin: PropTypes.bool,
+        registration: PropTypes.oneOf(['open', 'invite', 'closed']),
+        oidc: PropTypes.shape({label: PropTypes.string})
+    }),
     defaultRegistering: PropTypes.bool,
+    loginError: PropTypes.string,
     onClose: PropTypes.func,
     onSuccess: PropTypes.func.isRequired
 };
@@ -921,6 +992,8 @@ const hraiSessionHOC = (WrappedComponent) => {
             authLoaded: false,
             authOpen: false,
             authRegistering: false,
+            authOptions: LOCAL_AUTH_OPTIONS,
+            loginError: null,
             projectsOpen: false,
             resetToken: null,
             settingsOpen: false
@@ -930,11 +1003,22 @@ const hraiSessionHOC = (WrappedComponent) => {
             request('/api/auth/me')
                 .then((user) => this.setState({user, authLoaded: true}))
                 .catch(() => this.setState({authLoaded: true}));
+            request('/api/auth/options')
+                .then((authOptions) => this.setState({authOptions: {...LOCAL_AUTH_OPTIONS, ...authOptions}}))
+                // A server older than the options endpoint offers exactly the local defaults.
+                .catch(() => undefined);
             this.syncPanels();
         }
 
         syncPanels () {
             const params = new URLSearchParams(window.location.search);
+            const loginError = params.get('hrai-login-error');
+            if (loginError) {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('hrai-login-error');
+                window.history.replaceState({}, '', url);
+                this.setState({authOpen: true, authRegistering: false, loginError});
+            }
             this.setState({
                 projectsOpen: params.get('hrai-projects') === '1',
                 resetToken: params.get('hrai-reset'),
@@ -969,14 +1053,17 @@ const hraiSessionHOC = (WrappedComponent) => {
             this.setState({user: null});
         };
 
-        handleAuthenticated = (user) => this.setState({user, authOpen: false});
+        handleAuthenticated = (user) => this.setState({user, authOpen: false, loginError: null});
 
         render () {
-            const {user, authLoaded, authOpen, authRegistering, projectsOpen, resetToken, settingsOpen} = this.state;
+            const {
+                user, authLoaded, authOpen, authOptions, authRegistering, loginError, projectsOpen, resetToken,
+                settingsOpen
+            } = this.state;
             const canSave = authLoaded && Boolean(user) && this.props.canSave !== false;
             const accountMenuOptions = {
                 canHaveSession: true,
-                canRegister: true,
+                canRegister: authOptions.passwordLogin && authOptions.registration !== 'closed',
                 canLogin: true,
                 canLogout: Boolean(user),
                 myStuffUrl: user ? '?hrai-projects=1' : undefined,
@@ -994,15 +1081,23 @@ const hraiSessionHOC = (WrappedComponent) => {
                         accountMenuOptions={accountMenuOptions}
                         onClickLogin={() => this.setState({authOpen: true, authRegistering: false})}
                         onOpenRegistration={() => this.setState({authOpen: true, authRegistering: true})}
-                        renderLogin={({onClose}) => <HraiAuthForm onClose={onClose} onSuccess={this.handleAuthenticated} />}
+                        renderLogin={({onClose}) => (
+                            <HraiAuthForm
+                                authOptions={authOptions}
+                                onClose={onClose}
+                                onSuccess={this.handleAuthenticated}
+                            />
+                        )}
                         onLogOut={this.handleLogout}
                     />
                     <IntlProvider {...panelIntlProps()}>
                         {authOpen ? (
                             <AccountDialog>
                                 <HraiAuthForm
+                                    authOptions={authOptions}
                                     defaultRegistering={authRegistering}
-                                    onClose={() => this.setState({authOpen: false})}
+                                    loginError={loginError}
+                                    onClose={() => this.setState({authOpen: false, loginError: null})}
                                     onSuccess={this.handleAuthenticated}
                                 />
                             </AccountDialog>
@@ -1041,4 +1136,5 @@ const hraiSessionHOC = (WrappedComponent) => {
     return HraiSession;
 };
 
+export {HraiAuthForm};
 export default hraiSessionHOC;
