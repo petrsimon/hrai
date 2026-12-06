@@ -1,4 +1,4 @@
-/* global render, requestAnimationFrame */
+/* global render, requestAnimationFrame, waitForSVGSkinLoad */
 /**
  * Integration tests for SVGSkin.setSVG async pipeline and generation counter.
  *
@@ -102,6 +102,47 @@ const indexHTML = path.resolve(__dirname, 'index.html');
 
         // The fast SVG (99x77) should win; the slow SVG's stale result should be discarded.
         t.same(result, [99, 77]);
+    });
+
+    await test('waitForSVGSkinLoad waits while an SVG skin is still loading', async t => {
+        const resolvedWhileLoading = await page.evaluate(async () => {
+            const skinId = await render.createSVGSkin(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 30" width="40" height="30">' +
+                '<rect width="40" height="30" fill="green"/></svg>'
+            );
+            // Hold the skin where loadProject leaves it: size and source set, image not loaded yet.
+            const skin = render._allSkins[skinId];
+            skin._svgImage.onload = null;
+            skin._svgImageLoaded = false;
+
+            let resolved = false;
+            const waiting = waitForSVGSkinLoad(render).then(() => {
+                resolved = true;
+            });
+            await new Promise(resolve => setTimeout(resolve, 100));
+            const early = resolved;
+
+            skin._svgImageLoaded = true;
+            await waiting;
+            render.destroySkin(skinId);
+            return early;
+        });
+        t.equal(resolvedWhileLoading, false);
+    });
+
+    await test('waitForSVGSkinLoad does not wait for an empty SVG skin', async t => {
+        const resolved = await page.evaluate(async () => {
+            const skinId = await render.createSVGSkin(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 0" width="0" height="0"></svg>'
+            );
+            const outcome = await Promise.race([
+                waitForSVGSkinLoad(render).then(() => true),
+                new Promise(resolve => setTimeout(() => resolve(false), 1000))
+            ]);
+            render.destroySkin(skinId);
+            return outcome;
+        });
+        t.equal(resolved, true);
     });
 
     await browser.close();
