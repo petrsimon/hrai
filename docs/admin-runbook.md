@@ -93,18 +93,31 @@ connection does not kill them.
    When asked about `sshd_config`, keeping the installed version is fine. The hardening lives in
    `/etc/ssh/sshd_config.d/10-hardening.conf`.
 
-5. The upgrade disables the third-party apt sources. Point them at `resolute` and finish:
+5. The upgrade disables the third-party apt sources (`docker.list.disabled`,
+   `tailscale.list.disabled`). Write them again in the deb822 format 26.04 uses, then finish:
 
    ```sh
-   echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu resolute stable" | sudo tee /etc/apt/sources.list.d/docker.list
-   echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu resolute main" | sudo tee /etc/apt/sources.list.d/tailscale.list
+   sudo tee /etc/apt/sources.list.d/docker.sources <<'EOF'
+   Types: deb
+   URIs: https://download.docker.com/linux/ubuntu
+   Suites: resolute
+   Components: stable
+   Architectures: amd64
+   Signed-By: /etc/apt/keyrings/docker.gpg
+   EOF
+   sudo tee /etc/apt/sources.list.d/tailscale.sources <<'EOF'
+   Types: deb
+   URIs: https://pkgs.tailscale.com/stable/ubuntu
+   Suites: resolute
+   Components: main
+   Signed-By: /usr/share/keyrings/tailscale-archive-keyring.gpg
+   EOF
+   sudo rm /etc/apt/sources.list.d/*.list.disabled /etc/apt/sources.list.d/tailscale.list
    sudo apt update && sudo apt full-upgrade -y && sudo reboot
    ```
 
-6. Verify:
-   - `lsb_release -d` shows 26.04.
-   - `ssh -v assistant true 2>&1 | grep 'kex: algorithm'` shows `mlkem768x25519-sha256`.
-   - zavlaha, murmur and the delegate server run.
+   When the upgrade asks about `/etc/default/grub`, keep the local version: it holds Hetzner's
+   `console=ttyS0`, which the Hetzner web console needs.
 
 ### 2. fail2ban for SSH
 
