@@ -55,7 +55,10 @@ interface UserRecord {
     displayName: string;
     /** Recovery address, usually a parent's. Absent for profiles created without one. */
     email?: string;
+    /** Empty for a profile that signs in through an OpenID provider: no password opens it. */
     passwordHash: string;
+    /** Issuer and subject of the OpenID identity this profile belongs to. */
+    oidcSubject?: string;
     /** Absent on profiles written before roles existed, which are children. */
     role?: Role;
     assistantPreferences: AssistantPreferences;
@@ -488,7 +491,9 @@ export class HraiStore {
         const user = this.data.users.find(candidate => (
             candidate.username === normalized || (candidate.email !== undefined && candidate.email === normalized)
         ));
-        if (!user?.email) return null;
+        // A profile that signs in through the provider has no password to reset, and a reset
+        // must not give it one: that would open a passkey account to whoever reads the mail.
+        if (!user?.email || user.oidcSubject) return null;
         // One live token per profile: a new request should retire the previous link.
         for (const [key, reset] of Object.entries(this.data.resets)) {
             if (reset.userId === user.id) delete this.data.resets[key];
@@ -541,6 +546,47 @@ export class HraiStore {
     listUsernames(): string[] {
         this.requireLoaded();
         return this.data.users.map(user => user.username);
+    }
+
+    /**
+     * Signs in the profile an OpenID identity belongs to, creating it on first sign-in.
+     *
+     * The provider is the authority on who may use hrai and who is a parent, so the role
+     * follows its group claim on every sign-in. Nothing else the provider knows (the email
+     * address included) is kept.
+     * @param identity Who the provider says signed in.
+     * @param identity.subject Issuer and subject.
+     * @param identity.usernameHint The provider's username, made unique here when taken.
+     * @param identity.displayName The name to show.
+     * @param identity.role The role the provider's groups grant.
+     * @returns The profile, signed in.
+     */
+    async signInWithOidc(identity: { subject: string; usernameHint: string; displayName: string; role: Role }): Promise<AuthenticatedUser> {
+        this.requireLoaded();
+        let user = this.data.users.find(candidate => candidate.oidcSubject === identity.subject);
+        if (user) {
+            user.role = identity.role;
+        } else {
+            const base = (identity.usernameHint.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 28) || "hrac").padEnd(3, "0");
+            let username = base;
+            for (let suffix = 2; this.data.users.some(candidate => candidate.username === username); suffix += 1) {
+                username = `${base}${suffix}`;
+            }
+            user = {
+                id: `u${randomBytes(12).toString("hex")}`,
+                username,
+                displayName: identity.displayName.slice(0, 80) || username,
+                passwordHash: "",
+                oidcSubject: identity.subject,
+                role: identity.role,
+                assistantPreferences: { ...DEFAULT_ASSISTANT_PREFERENCES },
+                createdAt: now(),
+            };
+            this.data.users.push(user);
+        }
+        const sessionToken = this.createSession(user.id);
+        await this.persist();
+        return { ...publicUser(user), sessionToken };
     }
 
     /**

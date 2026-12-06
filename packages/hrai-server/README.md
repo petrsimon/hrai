@@ -253,6 +253,28 @@ A local deployment trusts whoever reaches it. `HRAI_PUBLIC=1` is for an instance
 | `HRAI_AI_PROVIDERS` | Comma-separated pi providers the tutor may use, e.g. `openrouter`. **Unset, AI is off**: the tutor says so and calls no model. Locally, unset means every provider. |
 | `HRAI_CREDENTIAL_KEY` | 32 bytes of base64 (`openssl rand -base64 32`). Encrypts each profile's credentials at rest (`pi/users/<id>/auth.enc`, AES-256-GCM); a plain `auth.json` found on start is moved over. Required publicly once `HRAI_AI_PROVIDERS` is set. Keep it outside the data volume and its backups. Optional locally. |
 
+#### Sign-in through an OpenID provider (Pocket ID)
+
+The public instance signs people in through Pocket ID, where everyone has a passkey and accounts
+exist only by invitation. hrai is a confidential (or, without a secret, public) OIDC client using
+the authorization code flow with PKCE. Any OpenID provider works the same way.
+
+| Variable | Meaning |
+| - | - |
+| `HRAI_OIDC_ISSUER` | The provider's issuer URL. Unset, there is no provider sign-in. |
+| `HRAI_OIDC_CLIENT_ID`, `HRAI_OIDC_CLIENT_SECRET` | The client registered at the provider. Without a secret the client is public and relies on PKCE. |
+| `HRAI_OIDC_REDIRECT_URI` | The callback to register at the provider; default `$HRAI_EDITOR_URL/api/auth/oidc/callback`. |
+| `HRAI_OIDC_ALLOWED_GROUP` | Only members of this provider group may sign in. |
+| `HRAI_OIDC_PARENT_GROUP` | Members of this group are parents; the role follows the group on every sign-in. |
+| `HRAI_OIDC_LABEL` | The sign-in button's label; default `Pocket ID`. |
+
+`GET /api/auth/options` tells the editor whether registration is open and whether a provider
+button exists; `GET /api/auth/oidc/start` sends the browser to the provider, and its return to
+`/api/auth/oidc/callback` signs in, creating the profile the first time, and lands on the editor.
+A refused or failed sign-in lands on `?hrai-login-error=not_allowed` or `login_failed`. A profile
+made this way has no password, the reset mail never gives it one, and hrai keeps nothing from the
+provider but the subject, the username and the display name.
+
 What else changes publicly:
 
 - The session cookie is `__Host-hrai_session`, always `Secure`, so the editor, `/api` and

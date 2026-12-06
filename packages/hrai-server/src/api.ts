@@ -6,6 +6,7 @@ import { parseCookies, HraiStore, type AuthenticatedUser } from "./store.ts";
 import {downloadPublicScratchProject} from "./scratch-project.ts";
 import { clientAddress, deploymentPolicy, isOriginAllowed } from "./public-mode.ts";
 import { RateLimiter } from "./rate-limit.ts";
+import { OidcLogin, OidcLoginRefused, oidcSettings } from "./oidc.ts";
 
 const MAX_JSON_BYTES = 32 * 1024 * 1024;
 const MAX_ASSET_BYTES = 16 * 1024 * 1024;
@@ -15,7 +16,10 @@ const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const authByAddress = new RateLimiter({ limit: 60, windowMs: AUTH_WINDOW_MS });
 /** Sign-in attempts at one profile, from anywhere: what stops a distributed password guess. */
 const loginByUsername = new RateLimiter({ limit: 10, windowMs: AUTH_WINDOW_MS });
-const AUTH_PATHS = new Set(["/api/auth/register", "/api/auth/login", "/api/auth/forgot", "/api/auth/reset"]);
+const AUTH_PATHS = new Set([
+    "/api/auth/register", "/api/auth/login", "/api/auth/forgot", "/api/auth/reset",
+    "/api/auth/oidc/start", "/api/auth/oidc/callback",
+]);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function allowedOrigin(origin: string | undefined): string | null {
@@ -117,6 +121,39 @@ function userResponse(user: AuthenticatedUser | null): unknown {
     };
 }
 
+export interface ApiServices {
+    /** Sign-in through an OpenID provider; absent when none is configured. */
+    oidc?: OidcLogin | null;
+}
+
+let defaultOidc: { key: string; login: OidcLogin | null } | null = null;
+
+/**
+ * The OpenID sign-in for this process's environment, made once per configuration.
+ * @returns The sign-in, or null when no provider is configured.
+ */
+function configuredOidc(): OidcLogin | null {
+    const settings = oidcSettings();
+    const key = JSON.stringify(settings);
+    if (defaultOidc?.key !== key) defaultOidc = { key, login: settings ? new OidcLogin(settings) : null };
+    return defaultOidc.login;
+}
+
+function redirect(response: ServerResponse, location: string): void {
+    response.writeHead(302, { Location: location, "Cache-Control": "no-store" });
+    response.end();
+}
+
+/**
+ * The editor's own address, where a finished or failed sign-in lands.
+ * @param request The incoming request, used when no editor URL is configured.
+ * @returns The editor's base URL with a trailing slash.
+ */
+function editorUrl(request: IncomingMessage): string {
+    const configured = process.env.HRAI_EDITOR_URL ?? "";
+    return `${(configured || `http://${request.headers.host ?? "localhost"}`).replace(/\/$/, "")}/`;
+}
+
 /**
  * Where the child clicks the reset link back to.
  * @param request The incoming request, used when no editor URL is configured.
@@ -146,11 +183,13 @@ function assetFromPath(pathname: string): { id: string; format: string } | null 
  * @param request Incoming HTTP request.
  * @param response HTTP response.
  * @param store Durable HRAI data store.
+ * @param services Optional collaborators; the OpenID sign-in defaults to the environment's.
  */
 export async function handleApiRequest(
     request: IncomingMessage,
     response: ServerResponse,
     store: HraiStore,
+    services: ApiServices = {},
 ): Promise<void> {
     applyCors(request, response);
     if (request.method === "OPTIONS") {
@@ -172,7 +211,7 @@ export async function handleApiRequest(
             sendError(response, 403, "origin_not_allowed");
             return;
         }
-        if (request.method === "POST" && AUTH_PATHS.has(url.pathname)) {
+        if ((request.method === "POST" || url.pathname.startsWith("/api/auth/oidc/")) && AUTH_PATHS.has(url.pathname)) {
             const decision = authByAddress.take(clientAddress(request));
             if (!decision.allowed) {
                 sendTooMany(response, decision.retryAfterSeconds);
@@ -182,6 +221,30 @@ export async function handleApiRequest(
 
         await store.load();
         const user = await authenticatedUser(request, store);
+        const oidc = services.oidc === undefined ? configuredOidc() : services.oidc;
+
+        if (request.method === "GET" && url.pathname === "/api/auth/options") {
+            sendJson(response, 200, { registration: policy.registration, oidc: oidc ? { label: oidc.settings.label } : null });
+            return;
+        }
+
+        if (request.method === "GET" && url.pathname === "/api/auth/oidc/start" && oidc) {
+            redirect(response, (await oidc.start()).href);
+            return;
+        }
+
+        if (request.method === "GET" && url.pathname === "/api/auth/oidc/callback" && oidc) {
+            try {
+                const signedIn = await store.signInWithOidc(await oidc.finish(url));
+                response.setHeader("Set-Cookie", cookieHeader(signedIn.sessionToken, request));
+                redirect(response, editorUrl(request));
+            } catch (error) {
+                const refused = error instanceof OidcLoginRefused;
+                console.warn(`hrai: OpenID sign-in ${refused ? "refused" : "failed"}: ${error instanceof Error ? error.message : String(error)}`);
+                redirect(response, `${editorUrl(request)}?hrai-login-error=${refused ? "not_allowed" : "login_failed"}`);
+            }
+            return;
+        }
 
         if (request.method === "POST" && url.pathname === "/api/auth/register") {
             if (policy.registration === "closed") {
