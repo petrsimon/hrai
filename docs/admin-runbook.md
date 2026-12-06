@@ -212,18 +212,18 @@ record is still published breaks resolution for validating resolvers.
    - Copies the placeholder games without overwriting existing files.
    - Sets `HRAI_TAG` to the commit hash.
 
-3. **Firewall, stage 1.** Port 80 opens to everyone so Let's Encrypt can validate. Port 443 opens
-   only to your own address, so nobody else can reach Pocket ID's first-admin setup page before
-   you do. In the Hetzner Console → Firewalls → the firewall attached to `assistant`, add these
-   inbound rules:
+3. **Firewall.** The Hetzner Cloud Firewall `assistant-public` (free) is attached to `assistant`.
+   Its inbound rules:
 
-   | Protocol | Port | Source |
-   |----------|------|--------|
-   | TCP | 80 | any IPv4 and IPv6 |
-   | TCP | 443 | your current public IP only |
-   | UDP | 443 | your current public IP only |
+   | Protocol | Port | Source | Why |
+   |----------|------|--------|-----|
+   | TCP | 22 | any | SSH |
+   | ICMP | — | any | ping, path MTU discovery |
+   | TCP | 80 | any | Let's Encrypt's HTTP check, and the redirect from `http://` to `https://` |
+   | TCP | 443 | any | HTTPS |
+   | UDP | 443 | any | HTTP/3 |
 
-   Keep 8090 and 8978 closed.
+   There are no outbound rules, so outgoing traffic is allowed. 8090 and 8978 stay closed.
 
 4. **Start the stack:**
 
@@ -231,8 +231,14 @@ record is still published breaks resolution for validating resolvers.
    ssh assistant 'cd /srv/hrai/deploy && docker compose up -d && docker compose ps'
    ```
 
-5. **Pocket ID first admin.** Open `https://id.hrai.cloud/setup`, then create the admin account
-   and register a passkey. Then, in the Pocket ID admin UI:
+5. **Pocket ID first admin.** Until the first admin exists, whoever opens the setup page becomes
+   the admin, and new certificates are public (Certificate Transparency), so scanners find a new
+   site within minutes. Caddy therefore answers the setup page only for `HRAI_SETUP_IP`.
+   - Before starting the stack, set `HRAI_SETUP_IP` in `.env` to your current public address
+     (`curl -s https://1.1.1.1/cdn-cgi/trace | grep ip=`). A provider address shared by many
+     customers (CGNAT) still narrows it a lot.
+   - Open `https://id.hrai.cloud/setup`, then create the admin account and register a passkey.
+   - Clear `HRAI_SETUP_IP` and run `docker compose up -d caddy`. Then, in the Pocket ID admin UI:
    - Create the groups `hrai` (may use the editor), `hrai-parents` and `hry` (may open the
      friends' games).
    - Create the OIDC client **hrai**, with callback `https://hrai.cloud/api/auth/oidc/callback`
@@ -245,9 +251,7 @@ record is still published breaks resolution for validating resolvers.
        newline. Use `sudo -u hrai`, then `chmod 400` the file.
    - Apply the changes with `docker compose up -d`.
 
-6. **Firewall, stage 2.** Change the 443 rules (TCP and UDP) to any IPv4 and IPv6.
-
-7. Run [Verification](#verification).
+6. Run [Verification](#verification).
 
 ## Verification
 

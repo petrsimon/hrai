@@ -28,6 +28,7 @@ services:
       - "443:443/udp"
     environment:
       HRAI_DOMAIN: ${HRAI_DOMAIN:?set HRAI_DOMAIN}
+      HRAI_SETUP_IP: ${HRAI_SETUP_IP:-127.0.0.1}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${HRAI_ROOT:?set HRAI_ROOT}/data/caddy:/data

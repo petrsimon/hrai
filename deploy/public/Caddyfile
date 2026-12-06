@@ -29,6 +29,13 @@
 
 id.{$HRAI_DOMAIN} {
 	import common
+	# Until the first admin exists, Pocket ID lets anyone who reaches it create that admin. Only
+	# HRAI_SETUP_IP may open the setup page; after setup the page is gone anyway.
+	@setup {
+		path /setup /setup/* /signup/setup /signup/setup/* /api/signup/setup
+		not remote_ip {$HRAI_SETUP_IP:127.0.0.1}
+	}
+	respond @setup 403
 	reverse_proxy pocket-id:1411
 }
 
