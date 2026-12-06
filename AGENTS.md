@@ -148,6 +148,9 @@ the core-browser mins of that query.
   `llama`. See the package README.
 - The tutor is a persistent pi agent session per profile and project with a `tell_child` tool
   that is the only path to the child; the pedagogical policy runs on its arguments.
+- `HRAI_STARTER_COMMAND` (absolute path; `HRAI_STARTER_TIMEOUT_MS`) builds the game prototype per
+  accepted plan. Its stdout is untrusted: `src/starter-builder.ts` validates it and falls back to
+  the template. See the package README.
 - `HRAI_PUBLIC=1` is public mode: invite-only registration (`npm run invite`), `__Host-` cookie,
   origin checks against `HRAI_ALLOWED_ORIGINS`, rate-limited sign-in, password sign-in off unless
   `HRAI_PASSWORD_LOGIN=on`, AI off unless
