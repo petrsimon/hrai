@@ -22,10 +22,14 @@ services:
   caddy:
     <<: *hardened
     image: caddy:2.11.9-alpine
+    # Bound to the public addresses only: Tailscale Serve already holds 443 on the tailnet address.
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "${HRAI_PUBLIC_IPV4:?set HRAI_PUBLIC_IPV4}:80:80"
+      - "${HRAI_PUBLIC_IPV4}:443:443"
+      - "${HRAI_PUBLIC_IPV4}:443:443/udp"
+      - "[${HRAI_PUBLIC_IPV6:?set HRAI_PUBLIC_IPV6}]:80:80"
+      - "[${HRAI_PUBLIC_IPV6}]:443:443"
+      - "[${HRAI_PUBLIC_IPV6}]:443:443/udp"
     environment:
       HRAI_DOMAIN: ${HRAI_DOMAIN:?set HRAI_DOMAIN}
       HRAI_SETUP_IP: ${HRAI_SETUP_IP:-127.0.0.1}
