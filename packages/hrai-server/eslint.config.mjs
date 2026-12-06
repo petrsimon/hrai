@@ -5,7 +5,7 @@ import globals from 'globals'
 export default eslintConfigScratch.defineConfig(
   eslintConfigScratch.recommended,
   {
-    files: ['scripts/reset-password.ts', 'src/**', 'test/**'],
+    files: ['scripts/*.ts', 'src/**', 'test/**'],
     languageOptions: {
       globals: globals.node,
       parserOptions: {

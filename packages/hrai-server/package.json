@@ -9,6 +9,7 @@
     "build:slot-order": "node scripts/build-slot-order.mjs",
     "eval": "vitest run --reporter=verbose",
     "eval:game-design": "vitest run test/game-design.test.ts --reporter=verbose",
+    "invite": "node --experimental-strip-types scripts/invite.ts",
     "lint": "eslint",
     "reset-password": "node --experimental-strip-types scripts/reset-password.ts",
     "start": "node --experimental-strip-types src/main.ts",

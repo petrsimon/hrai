@@ -1,24 +1,25 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { listProviders } from "./model-catalog.ts";
-import { runtimeFor } from "./pi-runtime.ts";
+import { parseModelRef, runtimeFor } from "./pi-runtime.ts";
 import { sendPasswordReset } from "./mailer.ts";
-import { parseCookies, HraiStore, SESSION_COOKIE, type AuthenticatedUser } from "./store.ts";
+import { parseCookies, HraiStore, type AuthenticatedUser } from "./store.ts";
 import {downloadPublicScratchProject} from "./scratch-project.ts";
+import { clientAddress, deploymentPolicy, isOriginAllowed } from "./public-mode.ts";
+import { RateLimiter } from "./rate-limit.ts";
 
 const MAX_JSON_BYTES = 32 * 1024 * 1024;
 const MAX_ASSET_BYTES = 16 * 1024 * 1024;
 const JSON_HEADERS = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+/** Sign-in, registration and reset requests from one address. Generous: a school shares one. */
+const authByAddress = new RateLimiter({ limit: 60, windowMs: AUTH_WINDOW_MS });
+/** Sign-in attempts at one profile, from anywhere: what stops a distributed password guess. */
+const loginByUsername = new RateLimiter({ limit: 10, windowMs: AUTH_WINDOW_MS });
+const AUTH_PATHS = new Set(["/api/auth/register", "/api/auth/login", "/api/auth/forgot", "/api/auth/reset"]);
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 function allowedOrigin(origin: string | undefined): string | null {
-    if (!origin) return null;
-    const configured = (process.env.HRAI_ALLOWED_ORIGINS ?? "").split(",").map(value => value.trim()).filter(Boolean);
-    if (configured.includes(origin)) return origin;
-    try {
-        const url = new URL(origin);
-        return ["localhost", "127.0.0.1", "::1"].includes(url.hostname) ? origin : null;
-    } catch {
-        return null;
-    }
+    return origin && isOriginAllowed(origin) ? origin : null;
 }
 
 function applyCors(request: IncomingMessage, response: ServerResponse): void {
@@ -71,19 +72,37 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
     return parsed as Record<string, unknown>;
 }
 
+function sessionCookieHeader(value: string, maxAgeSeconds: number, request: IncomingMessage): string {
+    const policy = deploymentPolicy();
+    const secure = policy.alwaysSecureCookie || request.headers["x-forwarded-proto"] === "https";
+    // `__Host-` requires Secure, Path=/ and no Domain; the browser drops the cookie otherwise.
+    return `${policy.sessionCookie}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? "; Secure" : ""}`;
+}
+
 function cookieHeader(token: string, request: IncomingMessage): string {
-    const secure = process.env.HRAI_COOKIE_SECURE === "true" || request.headers["x-forwarded-proto"] === "https";
-    return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure ? "; Secure" : ""}`;
+    return sessionCookieHeader(encodeURIComponent(token), 2592000, request);
 }
 
 function clearCookie(request: IncomingMessage): string {
-    return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${
-        process.env.HRAI_COOKIE_SECURE === "true" || request.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""
-    }`;
+    return sessionCookieHeader("", 0, request);
+}
+
+/**
+ * The session token a request carries, under this deployment's cookie name.
+ * @param cookieHeaderValue The request's `Cookie` header.
+ * @returns The token, if any.
+ */
+export function sessionTokenFrom(cookieHeaderValue: string | undefined): string | undefined {
+    return parseCookies(cookieHeaderValue)[deploymentPolicy().sessionCookie];
 }
 
 async function authenticatedUser(request: IncomingMessage, store: HraiStore): Promise<AuthenticatedUser | null> {
-    return store.userForSession(parseCookies(request.headers.cookie)[SESSION_COOKIE]);
+    return store.userForSession(sessionTokenFrom(request.headers.cookie));
+}
+
+function sendTooMany(response: ServerResponse, retryAfterSeconds: number): void {
+    response.setHeader("Retry-After", String(retryAfterSeconds));
+    sendError(response, 429, "too_many_attempts");
 }
 
 function userResponse(user: AuthenticatedUser | null): unknown {
@@ -93,6 +112,7 @@ function userResponse(user: AuthenticatedUser | null): unknown {
         username: user.username,
         displayName: user.displayName,
         email: user.email ?? "",
+        role: user.role,
         assistantPreferences: user.assistantPreferences,
     };
 }
@@ -145,16 +165,40 @@ export async function handleApiRequest(
     }
 
     try {
+        const policy = deploymentPolicy();
+        // A sibling site on the same registrable domain is same-site to the browser, which
+        // therefore sends it the session cookie: only a trusted Origin may change anything.
+        if (policy.public && !SAFE_METHODS.has(request.method ?? "GET") && !isOriginAllowed(request.headers.origin)) {
+            sendError(response, 403, "origin_not_allowed");
+            return;
+        }
+        if (request.method === "POST" && AUTH_PATHS.has(url.pathname)) {
+            const decision = authByAddress.take(clientAddress(request));
+            if (!decision.allowed) {
+                sendTooMany(response, decision.retryAfterSeconds);
+                return;
+            }
+        }
+
         await store.load();
         const user = await authenticatedUser(request, store);
 
         if (request.method === "POST" && url.pathname === "/api/auth/register") {
+            if (policy.registration === "closed") {
+                sendError(response, 403, "registration_closed");
+                return;
+            }
             const body = await readJson(request);
+            if (policy.registration === "invite" && (typeof body.invite !== "string" || !body.invite)) {
+                sendError(response, 403, "invite_required");
+                return;
+            }
             const created = await store.createUser(
                 body.username as string,
                 body.password as string,
                 body.displayName as string | undefined,
                 body.email as string | undefined,
+                policy.registration === "invite" ? body.invite : undefined,
             );
             response.setHeader("Set-Cookie", cookieHeader(created.sessionToken, request));
             sendJson(response, 201, userResponse(created));
@@ -163,18 +207,25 @@ export async function handleApiRequest(
 
         if (request.method === "POST" && url.pathname === "/api/auth/login") {
             const body = await readJson(request);
+            const usernameKey = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
+            const attempt = loginByUsername.take(usernameKey);
+            if (!attempt.allowed) {
+                sendTooMany(response, attempt.retryAfterSeconds);
+                return;
+            }
             const authenticated = await store.authenticate(body.username as string, body.password as string);
             if (!authenticated) {
                 sendError(response, 401, "invalid_credentials");
                 return;
             }
+            loginByUsername.reset(usernameKey);
             response.setHeader("Set-Cookie", cookieHeader(authenticated.sessionToken, request));
             sendJson(response, 200, userResponse(authenticated));
             return;
         }
 
         if (request.method === "POST" && url.pathname === "/api/auth/logout") {
-            await store.logout(parseCookies(request.headers.cookie)[SESSION_COOKIE]);
+            await store.logout(sessionTokenFrom(request.headers.cookie));
             response.setHeader("Set-Cookie", clearCookie(request));
             sendJson(response, 200, { ok: true });
             return;
@@ -214,7 +265,8 @@ export async function handleApiRequest(
         }
 
         const scratchProjectMatch = /^\/api\/scratch\/projects\/([^/]+)$/.exec(url.pathname);
-        if (request.method === "GET" && scratchProjectMatch?.[1]) {
+        // Locally anyone at the machine may import; publicly the server is nobody's free proxy.
+        if (request.method === "GET" && scratchProjectMatch?.[1] && (user || !policy.public)) {
             const projectId = scratchProjectMatch[1];
             try {
                 const project = await downloadPublicScratchProject(projectId);
@@ -257,7 +309,13 @@ export async function handleApiRequest(
         }
 
         if (request.method === "PUT" && url.pathname === "/api/profile/assistant") {
-            const updated = await store.updateAssistantPreferences(user.id, await readJson(request));
+            const body = await readJson(request);
+            const provider = typeof body.model === "string" && body.model !== "default" ? parseModelRef(body.model)?.provider : undefined;
+            if (provider !== undefined && !policy.allowsProvider(provider)) {
+                sendError(response, 400, "provider_not_allowed");
+                return;
+            }
+            const updated = await store.updateAssistantPreferences(user.id, body);
             if (!updated) {
                 sendError(response, 400, "invalid_assistant_preferences");
                 return;
@@ -343,7 +401,7 @@ export async function handleApiRequest(
             "invalid_project",
             "body_too_large",
         ].includes(code) ? 400 :
-            code === "username_taken" ? 409 : code === "project_not_found" ? 404 : 500;
+            code === "username_taken" ? 409 : code === "project_not_found" ? 404 : code === "invalid_invite" ? 403 : 500;
         if (status === 500) console.error("hrai: api request failed", error);
         sendError(response, status, code);
     }

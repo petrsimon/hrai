@@ -6,7 +6,8 @@ import {io, type Socket} from "socket.io-client";
 import {afterAll, beforeAll, describe, expect, it, vi} from "vitest";
 import type {ProjectTutorial} from "../src/project-tutorial.ts";
 import {startServer} from "../src/server.ts";
-import {HraiStore, SESSION_COOKIE} from "../src/store.ts";
+import {deploymentPolicy} from "../src/public-mode.ts";
+import {HraiStore} from "../src/store.ts";
 import {startStubProvider, type StubProvider} from "./helpers/stub-provider.ts";
 
 const PORT = 8703;
@@ -50,7 +51,7 @@ beforeAll(async () => {
     const store = new HraiStore(dataDir);
     await store.load();
     const child = await store.createUser("kid", "correct horse", "Kid");
-    cookie = `${SESSION_COOKIE}=${child.sessionToken}`;
+    cookie = `${deploymentPolicy().sessionCookie}=${child.sessionToken}`;
     server = startServer(PORT, {
         projectTutorialPlanner,
         store,
