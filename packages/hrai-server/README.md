@@ -333,28 +333,50 @@ under a versioned, project-scoped local-storage key. Reloads and Socket.IO recon
 `gameRestore`. Stored completion, chat history, and hint rung are never trusted or restored;
 completion is recomputed from the current workspace.
 
-### An external starter builder
+### Delegated work: the game prototype
 
 By default the prototype installed after `gamePlanAccept` is a fixed template. A deployment can
-instead build one per plan with an external program:
+let the tutor hand that work to an external program and review the result:
 
-- `HRAI_STARTER_COMMAND` — absolute path of an executable. It gets the accepted `GamePlan` as JSON
-  on stdin and must print a starter (`{targets, monitors}`, the shape of `src/game-starter.ts`) as
-  JSON on stdout. It runs without a shell, with only `PATH`, `HOME`, `LANG` and
-  `HRAI_STARTER_WORKDIR` (a fresh empty directory, removed afterwards) in its environment.
-- `HRAI_STARTER_TIMEOUT_MS` — how long it may run before its process group is killed. Default
-  240000.
+- `HRAI_DELEGATE_COMMAND` — absolute path of an executable. When it is set and the profile has a
+  model, accepting a plan starts a *build turn*: the tutor gets a `delegate_task` tool, writes a
+  brief, and reads back the result, rendered as pseudo-Scratch, for review. It may ask for one
+  revision. `tell_child` is closed in that turn, and `delegate_task` is refused in every
+  conversation turn, so nothing the child types starts a build. The turn appears in the Záznam
+  tab like any other.
+- The command gets `{"kind": "game_starter", "brief": "…", "plan": {…}, "continuation"?: "…"}` as
+  JSON on stdin and prints `{"result": {targets, monitors}, "continuation"?: "…"}` on stdout.
+  `result` has the shape of `src/game-starter.ts`, and `continuation` is an opaque handle (at most
+  200 characters) that comes back with a revision so the command can continue the same job. The
+  command runs without a shell, with only `PATH`, `HOME`, `LANG` and `HRAI_DELEGATE_WORKDIR` (a
+  fresh empty directory, removed afterwards) in its environment. Aborting the turn kills it.
+- `HRAI_DELEGATE_TIMEOUT_MS` — how long one request may run before its process group is killed.
+  Default 240000.
 
-The server treats the output as untrusted. It keeps only palette opcodes (menu opcodes only as
-shadow blocks), checks that every block reference resolves and agrees with its parent, rejects
-cycles, and bounds sizes. A starter must have a stage, a sprite and a green-flag script, and must
-not already satisfy any milestone of the plan, so the child still does the learning. If the
-command fails, times out or prints anything that fails these checks, the template is installed and
-the reason is logged. A valid build is cached under `$HRAI_DATA_DIR/starters/` per profile and
-plan, so a reload restores the same prototype without building again.
+The tutor's review is for quality; the server's check is the safety gate. It treats the output as
+untrusted:
 
-The command is the trust boundary: run it as a separate user, in a sandbox, with no access to
-`$HRAI_DATA_DIR`. Unset means the template, as before.
+- It keeps only palette opcodes, with menu opcodes allowed only as shadow blocks.
+- It checks that every block reference resolves and agrees with its parent, rejects cycles, and
+  bounds sizes.
+- A starter must have a stage, a sprite and a green-flag script.
+- A starter must not already satisfy any milestone of the plan, so the child still does the
+  learning.
+
+A rejected result goes back to the tutor with the reason. The template is installed, and a note
+written to Záznam, in any of these cases:
+
+- the build ends with no valid result;
+- the command fails or times out;
+- the tutor never delegates.
+
+While the build runs, a child who asks something is told to wait. A valid build is cached under
+`$HRAI_DATA_DIR/starters/` per profile and plan, so a reload restores the same prototype without
+building again.
+
+The command is the trust boundary, and the brief is written by a model that has read the child's
+chat. Run the command as a separate user, in a sandbox, with no access to `$HRAI_DATA_DIR`. Unset
+means the template, as before.
 
 `game-design.test.ts` evaluates whether the configured local model can preserve a child's idea,
 scope a playable core before optional features, produce teachable milestones, and avoid giving
