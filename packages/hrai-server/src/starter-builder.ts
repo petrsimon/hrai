@@ -1,16 +1,14 @@
 /**
- * An optional external builder for the playable prototype a child gets after accepting a
- * game plan. The built-in template (`createGameStarter`) is always the fallback.
+ * Checks and keeps a delegated playable prototype, the one a child gets after accepting a game
+ * plan. The built-in template (`createGameStarter`) is always the fallback.
  *
- * Whatever the builder returns is untrusted: it is loaded straight into the child's
+ * Whatever the delegate returns is untrusted: it is loaded straight into the child's
  * Scratch project. So it is checked here against the palette and the block-graph rules
  * the editor relies on, and it must leave every milestone for the child to complete.
  */
-import {spawn} from "node:child_process";
 import {createHash} from "node:crypto";
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
-import {isAbsolute, join} from "node:path";
+import {mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {join} from "node:path";
 import {evaluateGameAssessment} from "./game-assessor.ts";
 import type {GamePlan} from "./game-plan.ts";
 import {
@@ -22,11 +20,6 @@ import {
 } from "./game-starter.ts";
 import {PALETTE} from "./palette.ts";
 
-/** Builds a starter for an accepted plan. The result is validated by the caller. */
-export type StarterBuilder = (plan: GamePlan) => Promise<unknown>;
-
-const DEFAULT_TIMEOUT_MS = 240_000;
-const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_TARGETS = 10;
 const MAX_BLOCKS = 800;
 const MAX_TEXT = 200;
@@ -262,86 +255,6 @@ export function validateGameStarter(value: unknown, plan: GamePlan): GameStarter
         }
     });
     return starter;
-}
-
-/**
- * Runs an executable as the builder. It reads the plan as JSON on stdin, may use the empty
- * directory in `HRAI_STARTER_WORKDIR`, and prints the starter as JSON on stdout. It gets
- * no part of the server's environment beyond PATH, HOME and LANG, so secrets stay behind.
- * @param command Absolute path of the executable; no shell, no arguments.
- * @param timeoutMs How long a build may take before the process group is killed.
- * @returns Builder whose result still needs `validateGameStarter`.
- */
-export function commandStarterBuilder(command: string, timeoutMs: number): StarterBuilder {
-    return (plan) => new Promise((resolve, reject) => {
-        const workdir = mkdtempSync(join(tmpdir(), "hrai-starter-"));
-        const child = spawn(command, [], {
-            cwd: workdir,
-            detached: true,
-            stdio: ["pipe", "pipe", "pipe"],
-            env: {
-                PATH: process.env.PATH ?? "/usr/bin:/bin",
-                HOME: process.env.HOME ?? workdir,
-                LANG: process.env.LANG ?? "C.UTF-8",
-                HRAI_STARTER_WORKDIR: workdir,
-            },
-        });
-        const stdout: Buffer[] = [];
-        let stdoutBytes = 0;
-        let stderr = "";
-        let failure: Error | null = null;
-        const kill = (reason: Error): void => {
-            failure ??= reason;
-            try {
-                if (child.pid) process.kill(-child.pid, "SIGKILL");
-            } catch {
-                // The process group is already gone.
-            }
-        };
-        const timer = setTimeout(() => kill(new Error(`Starter builder timed out after ${timeoutMs} ms`)), timeoutMs);
-        child.stdout.on("data", (chunk: Buffer) => {
-            stdoutBytes += chunk.length;
-            if (stdoutBytes > MAX_OUTPUT_BYTES) kill(new Error("Starter builder printed more than 2 MiB"));
-            else stdout.push(chunk);
-        });
-        child.stderr.on("data", (chunk: Buffer) => {
-            stderr = (stderr + chunk.toString()).slice(-2000);
-        });
-        child.stdin.on("error", () => undefined);
-        child.on("error", (error) => kill(error));
-        child.on("close", (code, signal) => {
-            clearTimeout(timer);
-            rmSync(workdir, {recursive: true, force: true});
-            if (failure) return reject(failure);
-            if (code !== 0) {
-                return reject(new Error(`Starter builder exited with code ${code ?? signal}: ${stderr.trim().slice(-500)}`));
-            }
-            try {
-                resolve(JSON.parse(Buffer.concat(stdout).toString("utf8")) as unknown);
-            } catch (error) {
-                reject(new Error("Starter builder did not print JSON", {cause: error}));
-            }
-        });
-        child.stdin.end(JSON.stringify(plan));
-    });
-}
-
-/**
- * Reads the builder configuration: `HRAI_STARTER_COMMAND` (absolute path) turns it on,
- * `HRAI_STARTER_TIMEOUT_MS` bounds each build.
- * @param env Environment to read.
- * @returns Builder, or null when none is configured.
- */
-export function starterBuilderFromEnv(env: NodeJS.ProcessEnv = process.env): StarterBuilder | null {
-    const command = env.HRAI_STARTER_COMMAND?.trim();
-    if (!command) return null;
-    if (!isAbsolute(command)) throw new Error("HRAI_STARTER_COMMAND must be an absolute path");
-    const rawTimeout = env.HRAI_STARTER_TIMEOUT_MS?.trim();
-    const timeoutMs = rawTimeout ? Number(rawTimeout) : DEFAULT_TIMEOUT_MS;
-    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
-        throw new Error("HRAI_STARTER_TIMEOUT_MS must be a positive whole number of milliseconds");
-    }
-    return commandStarterBuilder(command, timeoutMs);
 }
 
 function canonicalJson(value: unknown): string {

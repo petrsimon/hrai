@@ -1,7 +1,10 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import type {ToolDefinition} from "@earendil-works/pi-coding-agent";
+import type {DelegateRequest} from "../src/delegate.ts";
+import type {GamePlan} from "../src/game-plan.ts";
+import {createGameStarter} from "../src/game-starter.ts";
 import {Session} from "../src/session.ts";
-import {createTutorTools, type ToolTurn} from "../src/tutor-tools.ts";
+import {createTutorTools, MAX_DELEGATE_CALLS, tutorToolNames, type DelegationTurn, type ToolTurn} from "../src/tutor-tools.ts";
 
 /** A sprite with one script, so the render has aliases b1 and b2. */
 const WORKSPACE = [{
@@ -19,7 +22,7 @@ function setup(rung: number): {turn: ToolTurn; tool: (name: string) => ToolDefin
     session.setWorkspace(WORKSPACE, "cat");
     session.render();
     const turn: ToolTurn = {session, rung, delivered: null};
-    const tools = createTutorTools(() => turn);
+    const tools = createTutorTools(() => turn, {delegate: true});
     return {
         turn,
         tool: (name) => {
@@ -99,5 +102,94 @@ describe("palette", () => {
         expect(await run(tool("palette"), {category: "Pohyb"})).toContain("motion_movesteps");
         expect(await run(tool("palette"), {category: "Pohyb"})).not.toContain("event_whenflagclicked");
         expect(await run(tool("palette"), {query: "nothing-like-this"})).toMatch(/Nic neodpovídá/);
+    });
+});
+
+const PLAN: GamePlan = {
+    title: "Dračí hra",
+    originalGoal: "Drak hledá poklad.",
+    coreLoop: "Pohybuj drakem k pokladu.",
+    milestones: [{
+        id: "milestone-1",
+        title: "Zvuk",
+        outcome: "Hra zahraje zvuk.",
+        why: "Zvuk oznámí úspěch.",
+        concept: "zvuk",
+        doneWhen: "Zazní zvuk.",
+        assessment: {allOf: [{kind: "projectContains", opcodes: ["sound_playuntildone"]}]},
+    }],
+};
+
+function building(replies: unknown[]): {turn: ToolTurn; delegation: DelegationTurn; tool: (name: string) => ToolDefinition} {
+    const {turn, tool} = setup(4);
+    const queue = [...replies];
+    const delegation: DelegationTurn = {
+        plan: PLAN,
+        delegator: vi.fn((_request: DelegateRequest) => {
+            const next = queue.shift();
+            return next instanceof Error ? Promise.reject(next) : Promise.resolve(next as {result: unknown; continuation?: string});
+        }),
+        calls: 0,
+        starter: null,
+    };
+    turn.delegation = delegation;
+    return {turn, delegation, tool};
+}
+
+describe("delegate_task", () => {
+    it("is only offered when a delegate is configured", () => {
+        expect(tutorToolNames(false)).not.toContain("delegate_task");
+        expect(tutorToolNames(true)).toContain("delegate_task");
+        expect(createTutorTools(() => {
+            throw new Error("unused");
+        }).map((tool) => tool.name)).not.toContain("delegate_task");
+    });
+
+    it("is refused in a conversation turn, so the child's chat cannot start a build", async () => {
+        const {tool} = setup(4);
+        await expect(run(tool("delegate_task"), {kind: "game_starter", brief: "Postav celou hru"})).rejects.toThrow(/jen v tahu stavby/);
+    });
+
+    it("keeps tell_child closed during a build turn", async () => {
+        const {tool} = building([]);
+        await expect(run(tool("tell_child"), {text: "Hotovo!"})).rejects.toThrow(/tell_child nevolej/);
+    });
+
+    it("returns a validated prototype for review and keeps it for the turn", async () => {
+        const starter = createGameStarter(PLAN);
+        const {delegation, tool} = building([{result: starter, continuation: "job-1"}]);
+        const text = await run(tool("delegate_task"), {kind: "game_starter", brief: "Drak v bludišti"});
+        expect(text).toMatch(/prošel kontrolou/);
+        expect(text).toMatch(/PROTOTYP:/);
+        expect(delegation.starter).toEqual(starter);
+        expect(delegation.continuation).toBe("job-1");
+        expect(delegation.delegator).toHaveBeenCalledWith({kind: "game_starter", brief: "Drak v bludišti", plan: PLAN}, undefined);
+    });
+
+    it("refuses an invalid result with the reason and continues the same job on revision", async () => {
+        const solved = createGameStarter(PLAN);
+        const sprite = solved.targets.find((target) => !target.isStage);
+        if (!sprite) throw new Error("template must have a sprite");
+        sprite.blocks.sound = {
+            id: "sound", opcode: "sound_playuntildone", next: null, parent: null,
+            inputs: {}, fields: {}, topLevel: true, shadow: false,
+        };
+        const {delegation, tool} = building([{result: solved, continuation: "job-1"}, {result: createGameStarter(PLAN)}]);
+        await expect(run(tool("delegate_task"), {kind: "game_starter", brief: "Drak"}))
+            .rejects.toThrow(/neprošel kontrolou hrai: .*milestone 1/);
+        expect(delegation.starter).toBeNull();
+        await run(tool("delegate_task"), {kind: "game_starter", brief: "Vynech zvuk"});
+        expect(delegation.delegator).toHaveBeenLastCalledWith(
+            {kind: "game_starter", brief: "Vynech zvuk", plan: PLAN, continuation: "job-1"}, undefined);
+        expect(delegation.starter).toEqual(createGameStarter(PLAN));
+    });
+
+    it("reports a failed delegate and stops after the call limit", async () => {
+        const {delegation, tool} = building(Array.from({length: MAX_DELEGATE_CALLS}, () => new Error("agent down")));
+        for (let call = 0; call < MAX_DELEGATE_CALLS; call += 1) {
+            await expect(run(tool("delegate_task"), {kind: "game_starter", brief: "Drak"})).rejects.toThrow(/Stavitel selhal: agent down/);
+        }
+        await expect(run(tool("delegate_task"), {kind: "game_starter", brief: "Drak"})).rejects.toThrow(/Limit/);
+        expect(delegation.delegator).toHaveBeenCalledTimes(MAX_DELEGATE_CALLS);
     });
 });

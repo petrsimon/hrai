@@ -15,7 +15,7 @@ import {bareResourceLoader, sandboxDir, sessionThinkingLevel} from "./pi-one-sho
 import {piDirectory, type ResolvedModel} from "./pi-runtime.ts";
 import type {Session} from "./session.ts";
 import {publish, type TranscriptPayload} from "./transcript.ts";
-import {createTutorTools, TUTOR_TOOL_NAMES, type ChildMessage, type ToolTurn} from "./tutor-tools.ts";
+import {createTutorTools, tutorToolNames, type ChildMessage, type DelegationTurn, type ToolTurn} from "./tutor-tools.ts";
 
 /** How long an instance outlives its last socket, so a reload does not reopen the file. */
 const IDLE_DISPOSE_MS = 5 * 60_000;
@@ -27,6 +27,8 @@ export interface TurnRequest {
     userPrompt: string;
     /** What the child actually typed, shown in Záznam ahead of the assembled prompt. */
     question: string;
+    /** Set for a build turn, in which the tutor delegates and reviews instead of answering. */
+    delegation?: DelegationTurn;
 }
 
 export interface TurnResult {
@@ -81,6 +83,7 @@ export class TutorSession {
      * @param options.projectId The editor's project id.
      * @param options.runtime The profile's runtime.
      * @param options.resolved The model to run.
+     * @param options.delegate Whether the server has a delegate, which gives the tutor `delegate_task`.
      * @param options.onDispose Called once the instance has been disposed.
      * @returns The session, ready for a turn.
      */
@@ -89,6 +92,7 @@ export class TutorSession {
         projectId: string;
         runtime: ModelRuntime;
         resolved: ResolvedModel;
+        delegate: boolean;
         onDispose: () => void;
     }): Promise<TutorSession> {
         const directory = sessionDirFor(options.userId, options.projectId);
@@ -103,7 +107,7 @@ export class TutorSession {
         const tools = createTutorTools(() => {
             if (!late.instance?.turn) throw new Error("hrai: a tutor tool ran outside a turn");
             return late.instance.turn;
-        });
+        }, {delegate: options.delegate});
         const {session} = await createAgentSession({
             cwd: sandboxDir(),
             agentDir: piDirectory(),
@@ -111,7 +115,7 @@ export class TutorSession {
             model: options.resolved.model,
             thinkingLevel: sessionThinkingLevel(options.resolved.thinkingLevel),
             noTools: "builtin",
-            tools: TUTOR_TOOL_NAMES,
+            tools: tutorToolNames(options.delegate),
             customTools: tools,
             resourceLoader: await bareResourceLoader(() => late.instance?.systemPrompt ?? ""),
             sessionManager,
@@ -159,7 +163,7 @@ export class TutorSession {
         this.busy = true;
         this.turnCount += 1;
         const turnId = `t${this.turnCount}`;
-        this.turn = {session: request.session, rung: request.rung, delivered: null};
+        this.turn = {session: request.session, rung: request.rung, delivered: null, delegation: request.delegation};
         this.systemPrompt = request.systemPrompt;
         publish(this.owner, {kind: "user", turnId, text: request.question});
         try {
@@ -222,6 +226,7 @@ const instances = new Map<string, Promise<TutorSession>>();
  * @param options.projectId The editor's project id.
  * @param options.runtime The profile's runtime.
  * @param options.resolved The model to run.
+ * @param options.delegate Whether the server has a delegate; fixed for the process.
  * @returns The instance, with the caller attached to it.
  */
 export async function tutorSessionFor(options: {
@@ -229,11 +234,12 @@ export async function tutorSessionFor(options: {
     projectId: string;
     runtime: ModelRuntime;
     resolved: ResolvedModel;
+    delegate?: boolean;
 }): Promise<TutorSession> {
     const key = `${options.userId}:${options.projectId}`;
     let pending = instances.get(key);
     if (!pending) {
-        pending = TutorSession.open({...options, onDispose: () => instances.delete(key)});
+        pending = TutorSession.open({...options, delegate: options.delegate ?? false, onDispose: () => instances.delete(key)});
         instances.set(key, pending);
         pending.catch(() => instances.delete(key));
     }
