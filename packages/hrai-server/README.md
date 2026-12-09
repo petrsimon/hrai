@@ -333,6 +333,29 @@ under a versioned, project-scoped local-storage key. Reloads and Socket.IO recon
 `gameRestore`. Stored completion, chat history, and hint rung are never trusted or restored;
 completion is recomputed from the current workspace.
 
+### An external starter builder
+
+By default the prototype installed after `gamePlanAccept` is a fixed template. A deployment can
+instead build one per plan with an external program:
+
+- `HRAI_STARTER_COMMAND` — absolute path of an executable. It gets the accepted `GamePlan` as JSON
+  on stdin and must print a starter (`{targets, monitors}`, the shape of `src/game-starter.ts`) as
+  JSON on stdout. It runs without a shell, with only `PATH`, `HOME`, `LANG` and
+  `HRAI_STARTER_WORKDIR` (a fresh empty directory, removed afterwards) in its environment.
+- `HRAI_STARTER_TIMEOUT_MS` — how long it may run before its process group is killed. Default
+  240000.
+
+The server treats the output as untrusted. It keeps only palette opcodes (menu opcodes only as
+shadow blocks), checks that every block reference resolves and agrees with its parent, rejects
+cycles, and bounds sizes. A starter must have a stage, a sprite and a green-flag script, and must
+not already satisfy any milestone of the plan, so the child still does the learning. If the
+command fails, times out or prints anything that fails these checks, the template is installed and
+the reason is logged. A valid build is cached under `$HRAI_DATA_DIR/starters/` per profile and
+plan, so a reload restores the same prototype without building again.
+
+The command is the trust boundary: run it as a separate user, in a sandbox, with no access to
+`$HRAI_DATA_DIR`. Unset means the template, as before.
+
 `game-design.test.ts` evaluates whether the configured local model can preserve a child's idea,
 scope a playable core before optional features, produce teachable milestones, and avoid giving
 away scripts:

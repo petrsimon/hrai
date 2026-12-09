@@ -5,6 +5,7 @@
  * changes; the server answers questions against the state it already holds.
  */
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { Server, type DefaultEventsMap } from "socket.io";
 import { handleApiRequest, sessionTokenFrom } from "./api.ts";
 import {
@@ -15,7 +16,7 @@ import { credentialKey } from "./credential-store.ts";
 import { deploymentPolicy, isOriginAllowed } from "./public-mode.ts";
 import { oidcSettings } from "./oidc.ts";
 import { EVAL_MODEL, chat, chatJson, type ChatOptions } from "./model-client.ts";
-import { defaultModelRef, formatModelRef, parseModelRef, resolveModel, runtimeFor, type ResolvedModel } from "./pi-runtime.ts";
+import { dataDirectory, defaultModelRef, formatModelRef, parseModelRef, resolveModel, runtimeFor, type ResolvedModel } from "./pi-runtime.ts";
 import { publish, recentRuns, subscribe as subscribeTranscript } from "./transcript.ts";
 import { startLogin, type LoginFlow } from "./provider-login.ts";
 import { TOOL_RULES } from "./tutor-tools.ts";
@@ -28,6 +29,8 @@ import {
     type ProjectTutorialMode,
 } from "./project-tutorial.ts";
 import { MAX_GAME_IDEA_LENGTH } from "./game-plan.ts";
+import { createGameStarter } from "./game-starter.ts";
+import { StarterCache, starterBuilderFromEnv, validateGameStarter, type StarterBuilder } from "./starter-builder.ts";
 import { parseGameRestore } from "./game-restore.ts";
 import { suggestProjectTitle } from "./project-title.ts";
 import { PALETTE, labelText, opcodesNamedByLabel } from "./palette.ts";
@@ -126,6 +129,8 @@ interface ServerOptions {
     gamePlanner?: typeof planGame;
     projectTutorialPlanner?: typeof planProjectTutorial;
     store?: HraiStore;
+    /** Builds game prototypes; null turns the builder off. Defaults to `HRAI_STARTER_COMMAND`. */
+    starterBuilder?: StarterBuilder | null;
 }
 
 /** What the handshake middleware hands the connection handler. */
@@ -210,6 +215,8 @@ export function startServer(port = PORT, options: ServerOptions = {}) {
         throw new Error("HRAI_PUBLIC with HRAI_AI_PROVIDERS needs HRAI_CREDENTIAL_KEY, so parents' keys are encrypted at rest");
     }
     const store = options.store ?? new HraiStore();
+    const starterBuilder = options.starterBuilder === undefined ? starterBuilderFromEnv() : options.starterBuilder;
+    const starterCache = new StarterCache(join(dataDirectory(), "starters"));
     const http = createServer((request, response) => {
         if (request.url?.startsWith("/api/")) void handleApiRequest(request, response, store);
     });
@@ -315,6 +322,7 @@ function parseProjectId(payload: unknown): string | null {
         const session = new Session(user?.assistantPreferences);
         let pendingVoiceRequestId: string | null = null;
         let modelCallPending = false;
+        let starterBuildPending = false;
         let voiceAvailable = false;
         let announcedVoiceAvailability: boolean | undefined;
 
@@ -633,7 +641,10 @@ function parseProjectId(payload: unknown): string | null {
 
         socket.on("gameRestore", (payload: unknown) => {
             const restored = parseGameRestore(payload);
-            if (!restored || !session.restoreGamePlan(restored.plan, restored.milestoneIndex, restored.phase, restored.feedback)) return;
+            if (!restored) return;
+            // A built prototype is kept per profile; without one the template is rebuilt.
+            const starter = (user ? starterCache.read(user.id, restored.plan) : null) ?? undefined;
+            if (!session.restoreGamePlan(restored.plan, restored.milestoneIndex, restored.phase, restored.feedback, starter)) return;
             if (restored.phase === "playtest") {
                 emitGamePlaytest();
             } else {
@@ -643,7 +654,37 @@ function parseProjectId(payload: unknown): string | null {
         });
 
         socket.on("gamePlanAccept", () => {
-            if (session.acceptGamePlan()) emitGamePlaytest();
+            const plan = session.proposedGamePlan;
+            if (!plan || starterBuildPending) return;
+            if (!starterBuilder || !user) {
+                if (session.acceptGamePlan()) emitGamePlaytest();
+                return;
+            }
+            const owner = user.id;
+            starterBuildPending = true;
+            socket.emit("thinking", {thinking: true});
+            void Promise.resolve()
+                .then(() => starterBuilder(plan))
+                .then((built) => {
+                    const starter = validateGameStarter(built, plan);
+                    starterCache.write(owner, plan, starter);
+                    return starter;
+                })
+                .catch((error: unknown) => {
+                    // The template always works, so a failed build only costs the richer prototype.
+                    console.warn("hrai: starter builder failed, installing the template instead", error);
+                    starterCache.delete(owner, plan);
+                    return createGameStarter(plan);
+                })
+                .then((starter) => {
+                    // A newer proposal replaced this one while the builder ran.
+                    if (session.proposedGamePlan !== plan) return;
+                    if (session.acceptGamePlan(starter)) emitGamePlaytest();
+                })
+                .finally(() => {
+                    starterBuildPending = false;
+                    socket.emit("thinking", {thinking: false});
+                });
         });
 
         socket.on("gameGuide", (payload: unknown) => {
