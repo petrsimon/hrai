@@ -1,15 +1,10 @@
-import {chmodSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import type {GamePlan} from "../src/game-plan.ts";
 import {createGameStarter, type GameStarter} from "../src/game-starter.ts";
-import {
-    commandStarterBuilder,
-    StarterCache,
-    starterBuilderFromEnv,
-    validateGameStarter,
-} from "../src/starter-builder.ts";
+import {StarterCache, validateGameStarter} from "../src/starter-builder.ts";
 
 const PLAN: GamePlan = {
     title: "Dračí hra",
@@ -166,77 +161,6 @@ describe("validateGameStarter", () => {
         const starter = builtStarter();
         starter.monitors = [{opcode: "text2speech_speakAndWait"} as never];
         expect(() => validateGameStarter(starter, PLAN)).toThrow(/monitor/);
-    });
-});
-
-describe("commandStarterBuilder", () => {
-    let dir: string;
-
-    function script(name: string, body: string): string {
-        const path = join(dir, name);
-        writeFileSync(path, `#!/bin/sh\n${body}\n`);
-        chmodSync(path, 0o755);
-        return path;
-    }
-
-    beforeAll(() => {
-        dir = mkdtempSync(join(tmpdir(), "hrai-starter-builder-"));
-    });
-
-    afterAll(() => {
-        rmSync(dir, {recursive: true, force: true});
-    });
-
-    it("passes the plan on stdin and parses the starter from stdout", async () => {
-        const output = JSON.stringify(builtStarter());
-        const path = script("ok.sh", `plan=$(cat)\ncase "$plan" in *"Drak hledá poklad."*) ;; *) exit 3 ;; esac\ncat <<'EOF'\n${output}\nEOF`);
-        const starter = await commandStarterBuilder(path, 5000)(PLAN);
-        expect(validateGameStarter(starter, PLAN)).toEqual(builtStarter());
-    });
-
-    it("gives the command an empty work directory and none of the server's environment", async () => {
-        process.env.HRAI_TEST_SECRET = "leaked";
-        try {
-            // eslint-disable-next-line no-template-curly-in-string -- shell text the script expands
-            const output = JSON.stringify(builtStarter()).replace('"Drak"', '"${HRAI_TEST_SECRET:-clean}-$(ls -A "$HRAI_STARTER_WORKDIR" | wc -l | tr -d " ")"');
-            const path = script("env.sh", `cat > /dev/null\ncat <<EOF\n${output}\nEOF`);
-            const starter = await commandStarterBuilder(path, 5000)(PLAN);
-            expect(sprite(starter as GameStarter).name).toBe("clean-0");
-        } finally {
-            delete process.env.HRAI_TEST_SECRET;
-        }
-    });
-
-    it("rejects when the command fails", async () => {
-        const path = script("fail.sh", "cat > /dev/null\necho broken >&2\nexit 1");
-        await expect(commandStarterBuilder(path, 5000)(PLAN)).rejects.toThrow(/exit/);
-    });
-
-    it("rejects output that is not JSON", async () => {
-        const path = script("garbage.sh", "cat > /dev/null\necho not json");
-        await expect(commandStarterBuilder(path, 5000)(PLAN)).rejects.toThrow();
-    });
-
-    it("kills a command that runs past its timeout", async () => {
-        const path = script("slow.sh", "cat > /dev/null\nsleep 30");
-        const started = Date.now();
-        await expect(commandStarterBuilder(path, 300)(PLAN)).rejects.toThrow(/timed out/);
-        expect(Date.now() - started).toBeLessThan(5000);
-    });
-});
-
-describe("starterBuilderFromEnv", () => {
-    it("is off unless a command is configured", () => {
-        expect(starterBuilderFromEnv({})).toBeNull();
-        expect(starterBuilderFromEnv({HRAI_STARTER_COMMAND: "/usr/local/bin/build"})).toEqual(expect.any(Function));
-    });
-
-    it("rejects a relative command path and an invalid timeout", () => {
-        expect(() => starterBuilderFromEnv({HRAI_STARTER_COMMAND: "build.sh"})).toThrow(/absolute/);
-        expect(() => starterBuilderFromEnv({
-            HRAI_STARTER_COMMAND: "/usr/local/bin/build",
-            HRAI_STARTER_TIMEOUT_MS: "soon",
-        })).toThrow(/HRAI_STARTER_TIMEOUT_MS/);
     });
 });
 

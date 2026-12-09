@@ -19,7 +19,7 @@ import { EVAL_MODEL, chat, chatJson, type ChatOptions } from "./model-client.ts"
 import { dataDirectory, defaultModelRef, formatModelRef, parseModelRef, resolveModel, runtimeFor, type ResolvedModel } from "./pi-runtime.ts";
 import { publish, recentRuns, subscribe as subscribeTranscript } from "./transcript.ts";
 import { startLogin, type LoginFlow } from "./provider-login.ts";
-import { TOOL_RULES } from "./tutor-tools.ts";
+import { DELEGATION_SYSTEM_PROMPT, TOOL_RULES, delegationPrompt, type DelegationTurn } from "./tutor-tools.ts";
 import { tutorSessionFor, type TutorSession } from "./tutor-session.ts";
 import { planGame } from "./game-planner.ts";
 import {
@@ -30,7 +30,8 @@ import {
 } from "./project-tutorial.ts";
 import { MAX_GAME_IDEA_LENGTH } from "./game-plan.ts";
 import { createGameStarter } from "./game-starter.ts";
-import { StarterCache, starterBuilderFromEnv, validateGameStarter, type StarterBuilder } from "./starter-builder.ts";
+import { StarterCache } from "./starter-builder.ts";
+import { delegatorFromEnv, type Delegator } from "./delegate.ts";
 import { parseGameRestore } from "./game-restore.ts";
 import { suggestProjectTitle } from "./project-title.ts";
 import { PALETTE, labelText, opcodesNamedByLabel } from "./palette.ts";
@@ -129,8 +130,8 @@ interface ServerOptions {
     gamePlanner?: typeof planGame;
     projectTutorialPlanner?: typeof planProjectTutorial;
     store?: HraiStore;
-    /** Builds game prototypes; null turns the builder off. Defaults to `HRAI_STARTER_COMMAND`. */
-    starterBuilder?: StarterBuilder | null;
+    /** Takes the tutor's large tasks; null turns delegation off. Defaults to `HRAI_DELEGATE_COMMAND`. */
+    delegator?: Delegator | null;
 }
 
 /** What the handshake middleware hands the connection handler. */
@@ -153,6 +154,8 @@ export function isCompletionClaim(text: string): boolean {
 const COMPLETION_FOLLOW_UP = /^(?:co|a)\s+(?:dál|teď)/iu;
 /** What a socket without a profile hears from anything that would need a model. */
 const SIGN_IN_PROMPT = "Přihlas se, ať ti můžu pomáhat.";
+/** What a child hears while the tutor is having the prototype built. */
+const BUILDING = "Ještě stavím základ tvé hry. Chvilku vydrž, za moment si ho vyzkoušíš.";
 /** What a child hears when this server lets no model answer them. */
 const AI_OFF = "Pomocník s umělou inteligencí je na tomto serveru vypnutý. Návody a lekce fungují dál.";
 
@@ -215,7 +218,7 @@ export function startServer(port = PORT, options: ServerOptions = {}) {
         throw new Error("HRAI_PUBLIC with HRAI_AI_PROVIDERS needs HRAI_CREDENTIAL_KEY, so parents' keys are encrypted at rest");
     }
     const store = options.store ?? new HraiStore();
-    const starterBuilder = options.starterBuilder === undefined ? starterBuilderFromEnv() : options.starterBuilder;
+    const delegator = options.delegator === undefined ? delegatorFromEnv() : options.delegator;
     const starterCache = new StarterCache(join(dataDirectory(), "starters"));
     const http = createServer((request, response) => {
         if (request.url?.startsWith("/api/")) void handleApiRequest(request, response, store);
@@ -356,6 +359,7 @@ function parseProjectId(payload: unknown): string | null {
                 const { resolved, options } = await resolveModelChoice(user);
                 const opened = await tutorSessionFor({
                     userId: user.id, projectId, runtime: options.runtime ?? await runtimeFor(user.id), resolved,
+                    delegate: delegator !== null,
                 });
                 tutor?.detach();
                 tutor = opened;
@@ -656,28 +660,42 @@ function parseProjectId(payload: unknown): string | null {
         socket.on("gamePlanAccept", () => {
             const plan = session.proposedGamePlan;
             if (!plan || starterBuildPending) return;
-            if (!starterBuilder || !user) {
+            if (!delegator || !user || !deploymentPolicy().aiEnabled) {
                 if (session.acceptGamePlan()) emitGamePlaytest();
                 return;
             }
             const owner = user.id;
             starterBuildPending = true;
             socket.emit("thinking", {thinking: true});
-            void Promise.resolve()
-                .then(() => starterBuilder(plan))
-                .then((built) => {
-                    const starter = validateGameStarter(built, plan);
-                    starterCache.write(owner, plan, starter);
-                    return starter;
-                })
+            // A build turn: the tutor delegates the prototype and reviews it; no child waits on a reply.
+            const delegation: DelegationTurn = {plan, delegator, calls: 0, starter: null};
+            void (async () => {
+                const { resolved } = await resolveModelChoice(user);
+                const agent = await openTutor();
+                if (agent.isBusy) throw new Error("hrai: tutor turn already running for this project");
+                await agent.useModel(resolved);
+                const result = await agent.ask({
+                    session,
+                    rung: 4,
+                    question: `Plán hry přijat: ${plan.title}. Stavba prototypu.`,
+                    systemPrompt: DELEGATION_SYSTEM_PROMPT,
+                    userPrompt: delegationPrompt(plan),
+                    delegation,
+                });
+                // A validated result stands even if the review turn ended badly afterwards.
+                if (!delegation.starter) throw new Error(result.error ?? "the tutor ended the build without a valid prototype");
+                starterCache.write(owner, plan, delegation.starter);
+                return delegation.starter;
+            })()
                 .catch((error: unknown) => {
                     // The template always works, so a failed build only costs the richer prototype.
-                    console.warn("hrai: starter builder failed, installing the template instead", error);
+                    console.warn("hrai: delegated starter failed, installing the template instead", error);
+                    publish(owner, { kind: "note", text: "Prototyp se postavit nepodařilo; dítě dostalo základní šablonu." });
                     starterCache.delete(owner, plan);
                     return createGameStarter(plan);
                 })
                 .then((starter) => {
-                    // A newer proposal replaced this one while the builder ran.
+                    // A newer proposal replaced this one while the build ran.
                     if (session.proposedGamePlan !== plan) return;
                     if (session.acceptGamePlan(starter)) emitGamePlaytest();
                 })
@@ -757,6 +775,11 @@ function parseProjectId(payload: unknown): string | null {
                 socket.emit("blocks", {id, blocks: {}});
                 socket.emit("done", {id, rung});
             };
+
+            if (starterBuildPending) {
+                emitCanned(BUILDING);
+                return;
+            }
 
             if (tutorialProgress?.needsNewProject) {
                 emitCanned("Nejdřív klikni na Otevřít nový projekt. Původní hra zůstane uložená beze změny.");

@@ -4,12 +4,13 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {io, type Socket} from "socket.io-client";
 import {afterAll, beforeAll, describe, expect, it, vi} from "vitest";
+import type {DelegateReply, DelegateRequest} from "../src/delegate.ts";
 import type {GamePlan} from "../src/game-plan.ts";
 import {createGameStarter, type GameStarter} from "../src/game-starter.ts";
 import {deploymentPolicy} from "../src/public-mode.ts";
 import {startServer} from "../src/server.ts";
 import {HraiStore} from "../src/store.ts";
-import {startStubProvider, type StubProvider} from "./helpers/stub-provider.ts";
+import {startStubProvider, type StubProvider, type StubReply} from "./helpers/stub-provider.ts";
 
 const PORT = 8704;
 const PLAN: GamePlan = {
@@ -64,8 +65,8 @@ const BUILT: GameStarter = {
     monitors: [],
 };
 
-let nextBuild: (plan: GamePlan) => Promise<unknown> = () => Promise.resolve(BUILT);
-const starterBuilder = vi.fn((plan: GamePlan) => nextBuild(plan));
+let nextDelegate: (request: DelegateRequest) => Promise<DelegateReply> = () => Promise.resolve({result: BUILT});
+const delegator = vi.fn((request: DelegateRequest) => nextDelegate(request));
 const gamePlanner = vi.fn().mockResolvedValue(PLAN);
 let server: HttpServer | undefined;
 let dataDir: string;
@@ -103,7 +104,7 @@ beforeAll(async () => {
     cookie = `${deploymentPolicy().sessionCookie}=${child.sessionToken}`;
     server = startServer(PORT, {
         gamePlanner,
-        starterBuilder,
+        delegator,
         store,
         speechToText: {
             isAvailable: () => Promise.resolve(false),
@@ -119,35 +120,70 @@ afterAll(async () => {
     rmSync(dataDir, {recursive: true, force: true});
 });
 
-describe("external game starter builder", () => {
-    it("installs the built starter after the child accepts the plan", async () => {
-        nextBuild = () => Promise.resolve(BUILT);
+/**
+ * Scripts the tutor's build turn: one `delegate_task` call per brief, then the end of the review.
+ * @param briefs What the tutor asks the delegate for, in order.
+ */
+function tutorDelegates(...briefs: string[]): void {
+    const replies: StubReply[] = [
+        ...briefs.map((brief) => ({toolCall: {name: "delegate_task", arguments: {kind: "game_starter", brief}}})),
+        {text: "Prototyp odpovídá plánu."},
+    ];
+    stub.replies.splice(0, stub.replies.length, ...replies);
+}
+
+describe("tutor-delegated game starter", () => {
+    it("installs the prototype the tutor delegated and reviewed", async () => {
+        tutorDelegates("Drak v bludišti");
+        nextDelegate = () => Promise.resolve({result: BUILT, continuation: "job-1"});
         const socket = await connect();
         try {
+            const requests = stub.requests.length;
             const playtest = await acceptPlan(socket);
-            expect(starterBuilder).toHaveBeenLastCalledWith(PLAN);
+            expect(delegator).toHaveBeenLastCalledWith({kind: "game_starter", brief: "Drak v bludišti", plan: PLAN}, expect.anything());
             expect(playtest.plan).toEqual(PLAN);
+            expect(playtest.starter).toEqual(BUILT);
+            const review = JSON.stringify(stub.requests.at(-1));
+            expect(stub.requests.length).toBeGreaterThan(requests);
+            expect(review).toContain("prošel kontrolou");
+            expect(review).toContain("Postavený drak");
+        } finally {
+            socket.close();
+        }
+    });
+
+    it("restores the built starter after a reload instead of rebuilding", async () => {
+        const socket = await connect();
+        try {
+            const calls = delegator.mock.calls.length;
+            const playtest = new Promise<{starter: GameStarter}>((resolve) => socket.once("gamePlaytest", resolve));
+            socket.emit("gameRestore", {plan: PLAN, milestoneIndex: 0, phase: "playtest"});
+            expect((await playtest).starter).toEqual(BUILT);
+            expect(delegator.mock.calls).toHaveLength(calls);
+        } finally {
+            socket.close();
+        }
+    });
+
+    it("lets the tutor ask for a revision of the same job after hrai rejects a result", async () => {
+        tutorDelegates("Drak", "Přidej scénu");
+        const replies: DelegateReply[] = [{result: {targets: []}, continuation: "job-2"}, {result: BUILT}];
+        nextDelegate = () => Promise.resolve(replies.shift() ?? {result: null});
+        const socket = await connect();
+        try {
+            const calls = delegator.mock.calls.length;
+            const playtest = await acceptPlan(socket);
+            expect(delegator.mock.calls).toHaveLength(calls + 2);
+            expect(delegator.mock.calls.at(-1)?.[0]).toEqual({kind: "game_starter", brief: "Přidej scénu", plan: PLAN, continuation: "job-2"});
             expect(playtest.starter).toEqual(BUILT);
         } finally {
             socket.close();
         }
     });
 
-    it("restores the built starter after a reload instead of the template", async () => {
-        const socket = await connect();
-        try {
-            const calls = starterBuilder.mock.calls.length;
-            const playtest = new Promise<{starter: GameStarter}>((resolve) => socket.once("gamePlaytest", resolve));
-            socket.emit("gameRestore", {plan: PLAN, milestoneIndex: 0, phase: "playtest"});
-            expect((await playtest).starter).toEqual(BUILT);
-            expect(starterBuilder.mock.calls).toHaveLength(calls);
-        } finally {
-            socket.close();
-        }
-    });
-
-    it("falls back to the template when the builder returns an invalid starter", async () => {
-        nextBuild = () => Promise.resolve({targets: [{isStage: false, name: "x", blocks: {}}]});
+    it("falls back to the template when the delegate fails", async () => {
+        tutorDelegates("Drak");
+        nextDelegate = () => Promise.reject(new Error("agent down"));
         const socket = await connect();
         try {
             const playtest = await acceptPlan(socket);
@@ -157,20 +193,23 @@ describe("external game starter builder", () => {
         }
     });
 
-    it("falls back to the template when the builder fails", async () => {
-        nextBuild = () => Promise.reject(new Error("builder down"));
+    it("falls back to the template when the tutor never delegates", async () => {
+        stub.replies.splice(0, stub.replies.length, {text: "Hotovo."});
         const socket = await connect();
         try {
+            const calls = delegator.mock.calls.length;
             const playtest = await acceptPlan(socket);
+            expect(delegator.mock.calls).toHaveLength(calls);
             expect(playtest.starter).toEqual(createGameStarter(PLAN));
         } finally {
             socket.close();
         }
     });
 
-    it("builds once when the child accepts twice while the builder runs", async () => {
-        let release: (starter: GameStarter) => void = () => undefined;
-        nextBuild = () => new Promise((resolve) => {
+    it("tells a child who asks during the build to wait, and builds once when accepted twice", async () => {
+        tutorDelegates("Drak");
+        let release: (reply: DelegateReply) => void = () => undefined;
+        nextDelegate = () => new Promise((resolve) => {
             release = resolve;
         });
         const socket = await connect();
@@ -178,17 +217,20 @@ describe("external game starter builder", () => {
             const proposed = new Promise((resolve) => socket.once("gamePlanProposed", resolve));
             socket.emit("gamePlan", {text: "Drak hledá poklad."});
             await proposed;
-            const calls = starterBuilder.mock.calls.length;
+            const calls = delegator.mock.calls.length;
             const playtests: unknown[] = [];
             socket.on("gamePlaytest", (playtest) => playtests.push(playtest));
             socket.emit("gamePlanAccept");
             socket.emit("gamePlanAccept");
-            await vi.waitFor(() => expect(starterBuilder.mock.calls).toHaveLength(calls + 1));
-            release(BUILT);
+            await vi.waitFor(() => expect(delegator.mock.calls).toHaveLength(calls + 1));
+            const reply = new Promise<{delta: string}>((resolve) => socket.once("token", resolve));
+            socket.emit("ask", {text: "Kdy to bude?"});
+            expect((await reply).delta).toMatch(/stavím základ/);
+            release({result: BUILT});
             await vi.waitFor(() => expect(playtests).toHaveLength(1));
             await new Promise((resolve) => setTimeout(resolve, 50));
             expect(playtests).toHaveLength(1);
-            expect(starterBuilder.mock.calls).toHaveLength(calls + 1);
+            expect(delegator.mock.calls).toHaveLength(calls + 1);
         } finally {
             socket.close();
         }
